@@ -497,6 +497,14 @@ export default class ApiManager {
         compactCoordPattern.test(button.textContent || '')
         && !button.closest('#bm-display-coords-container')
       );
+    // Nov 2026 card: `.selected-pixel` is a CSS grid and the location buttons sit in a
+    // `[grid-area:location]` flex row that is a direct grid child. Its parent is the card itself,
+    // so the generic candidates below would anchor before the whole card (outside it). Anchor on
+    // the location button instead: the coords go first inside that row, wrapped onto their own line.
+    const gridLocationRow = locationButton?.closest('[class*="[grid-area:location]"]');
+    if (gridLocationRow instanceof HTMLElement && infoRoot.contains(gridLocationRow) && locationButton.parentElement === gridLocationRow) {
+      return locationButton;
+    }
     const locationRowCandidates = [
       locationButton?.closest('.mt-auto.flex.w-full.justify-between'),
       locationButton?.closest('.mt-2.flex.w-full.justify-between'),
@@ -568,8 +576,15 @@ export default class ApiManager {
       displayCoordsContainer.id = 'bm-display-coords-container';
       displayCoordsContainer.style = 'width: 100%; margin: 4px 0 2px; padding: 0 12px; box-sizing: border-box; line-height: 1.15; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; text-align: left;';
       coordRow.insertAdjacentElement('beforebegin', displayCoordsContainer);
-      // The new card's location row sits in an already-padded column next to the avatar.
-      if (coordRow.closest('.selected-pixel')) {
+      const gridLocationRow = coordRow.parentElement?.matches?.('[class*="[grid-area:location]"]') ? coordRow.parentElement : null;
+      if (gridLocationRow) {
+        // Inside the grid card's location row: a full-width first line above the location buttons.
+        gridLocationRow.style.flexWrap = 'wrap';
+        displayCoordsContainer.style.padding = '0';
+        displayCoordsContainer.style.margin = '0';
+        displayCoordsContainer.style.flexBasis = '100%';
+      } else if (coordRow.closest('.selected-pixel')) {
+        // The new card's location row sits in an already-padded column next to the avatar.
         displayCoordsContainer.style.padding = '0';
         displayCoordsContainer.style.margin = '6px 0 0';
       }
@@ -590,12 +605,14 @@ export default class ApiManager {
     const reserve = () => {
       const card = document.querySelector('.selected-pixel');
       if (!card) return;
-      const existing = document.getElementById('bm-display-coords-container');
-      if (existing && card.contains(existing)) return;
       const closeButton = card.querySelector(`button:has(${WPLACE_CLOSE_ICON_PATH_SELECTOR}), button[aria-label="Close"]`);
       if (!(closeButton instanceof HTMLElement)) return;
       const infoRoot = this.getPixelInfoRoot(closeButton);
       if (!infoRoot) return;
+      // Checked against the same root the row is placed in. Checking only `card` hung the page
+      // when the row landed outside it: every insert is a mutation that re-ran this observer,
+      // which never saw its row and inserted another one, forever.
+      if (infoRoot.querySelector('#bm-display-coords-container')) return;
       const container = this.#placeDisplayCoordsContainer(closeButton, infoRoot, null);
       if (!container) return;
       // Same text classes as the real coords, so the placeholder takes exactly their height.

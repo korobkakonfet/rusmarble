@@ -48,6 +48,7 @@ const hostContext = {
   normalizeTemplateRemoteStream: (...args) => normalizeTemplateRemoteStream(...args),
   getNormalizedElementText: (...args) => getNormalizedElementText(...args),
   getPaintPaletteRoot: (...args) => getPaintPaletteRoot(...args),
+  measurePaintableBand: (...args) => measurePaintableBand(...args),
   isExtendedPaintPaletteOpen: (...args) => isExtendedPaintPaletteOpen(...args),
   getPaintPaletteExpandButton: (...args) => getPaintPaletteExpandButton(...args),
   isElementActuallyVisible: (...args) => isElementActuallyVisible(...args),
@@ -5504,7 +5505,6 @@ readBootStorageValue('bmTemplates', '{}').then(async storageTemplatesValue => {
 
   await waitForBody();
   initMobileLayout(); // Mirrors the mobile flag onto <html> before any UI is built
-  observeStaleSelectionPins();
   installCanvasTintFilter();
   await loadHiddenAllianceHqIds();
   observeHiddenAllianceHqMarkers();
@@ -5812,37 +5812,6 @@ function installCanvasTintFilter() {
   filter.append(flood, composite);
   svg.appendChild(filter);
   document.body.appendChild(svg);
-}
-
-let staleSelectionPinObserver = null;
-
-/** Clean up wplace's native pixel-selection pins (`.maplibregl-marker.z-20`).
- * Since the Svelte 5 rebuild, wplace no longer clears the selection marker when
- * the pixel-info window closes, and repeated selections stack duplicate pins at
- * the same spot. This keeps at most one pin while the info window is open and
- * removes all of them once it closes. The window is uniquely identified by the
- * bottom-sheet container `.absolute.bottom-0.left-0.z-30.w-full`.
- * @since 0.87.66
- */
-function observeStaleSelectionPins() {
-  if (staleSelectionPinObserver) return;
-  const PIN_SELECTOR = '.maplibregl-marker.z-20[role="button"]';
-  // Oct 2026 UI: the bottom sheet became floating cards — `.selected-pixel` for pixel info,
-  // `.game-paint-panel` while painting. Without them every pin was removed on sight.
-  const INFO_WINDOW_SELECTOR = '.absolute.bottom-0.left-0.z-30.w-full, .selected-pixel, .game-paint-panel';
-  const prune = () => {
-    const pins = Array.from(document.querySelectorAll(PIN_SELECTOR));
-    if (pins.length === 0) return;
-    const infoWindowOpen = !!document.querySelector(INFO_WINDOW_SELECTOR);
-    if (!infoWindowOpen) {
-      pins.forEach(pin => pin.remove()); // no window open: no selection pin should linger
-      return;
-    }
-    pins.slice(0, -1).forEach(pin => pin.remove()); // keep only the newest pin
-  };
-  staleSelectionPinObserver = new MutationObserver(prune);
-  staleSelectionPinObserver.observe(document.body, { childList: true, subtree: true });
-  prune();
 }
 
 /** Storage key holding the alliance ids whose HQ markers are hidden on the map.
@@ -6697,7 +6666,9 @@ async function findUnpaintedClusterCentre(anchorCoords, context) {
   if (!total) return null;
 
   const edge = String(context.originMode || 'center').split('-')[0];
-  const verticalLocked = edge === 'top' || edge === 'bottom';
+  // freeVertical (a framed jump that centres its target): the view is centred on the work in
+  // both axes instead of hanging below/above the nearest pixel's row.
+  const verticalLocked = (edge === 'top' || edge === 'bottom') && context.freeVertical !== true;
   const bandTop = edge === 'top' ? anchorY : (edge === 'bottom' ? anchorY - viewHeight : 0);
   const toCell = (value, origin, size) => Math.min(size, Math.max(0, Math.floor((value - origin) / cell)));
   let centreX = anchorX;
@@ -7077,6 +7048,7 @@ async function jumpToNextUnpaintedTemplatePixel(options = null) {
           viewWidthPx: band && Number.isFinite(band.left) && Number.isFinite(band.right) ? band.right - band.left : 0,
           minCount: Number(options?.clusterMinPixels) || 0,
           sparseOnly: options?.clusterSparseOnly === true,
+          freeVertical: framed && !options?.frameEdge,
         });
         if (cluster) {
           targetCoords = cluster.coords;
@@ -11400,7 +11372,7 @@ async function buildOverlayMain() {
       switch (command) {
         case 'ping':
           // Readiness probe. `features` lets a caller tell this build from older ones.
-          respond({ ok: true, result: { version, features: ['hidden-channel', 'map-bounds', 'jump-cluster', 'jump-sparse-dot', 'jump-framed', 'jump-report', 'jump-origin-coords', ...ext.bridgeFeatures()] } });
+          respond({ ok: true, result: { version, features: ['hidden-channel', 'map-bounds', 'jump-cluster', 'jump-sparse-dot', 'jump-framed', 'jump-report', 'jump-origin-coords', 'edge-inset', ...ext.bridgeFeatures()] } });
           return;
         case 'control': {
           const controlAction = normalizeRusMarbleControlAction(detail?.payload);
