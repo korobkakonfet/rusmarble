@@ -13,10 +13,14 @@
  *       svg.pixel-grid  (viewBox 0 0 N N)  <- N is the HQ canvas size
  *       canvas (N x N)                     <- pending/preview pixels
  *
- * Since the viewport renderer (2026-10) there is no tile div and no pixel-grid svg:
+ * Since the viewport renderer (2026-10) there is no tile div, and the grid svg is no longer N x N:
  *     div.artboard-frame
  *       canvas.hq-tile-layer               <- stage-sized, screen resolution, offset with left/top
+ *       svg.pixel-grid                     <- only while the grid is shown; stage-sized since 2026-11
  *       canvas (N x N)                     <- pending/preview pixels
+ *
+ * The alliance avatar/banner editors reuse the same artboard, with one N x N artwork
+ * canvas in place of the tile layer.
  *
  * Both layouts are supported; see readCanvasDims() and readHqRegion().
  *
@@ -147,15 +151,9 @@ const toInt = (value, fallback = 0) => {
  * @returns {{width: number, height: number}|null} The canvas size in HQ pixels, or `null` when it cannot be determined.
  */
 function readCanvasDims(frame) {
-  const grid = frame.querySelector('svg.pixel-grid');
-  const viewBox = grid?.getAttribute('viewBox');
-  if (viewBox) {
-    const parts = viewBox.trim().split(/\s+/);
-    const width = toInt(parts[2], 0);
-    const height = toInt(parts[3], 0);
-    if (width > 0 && height > 0) return { width, height };
-  }
-  // Fallback: the preview canvas is a direct child sized 1:1 with the artboard.
+  // `svg.pixel-grid` is deliberately not consulted: its viewBox used to be the HQ
+  // size, but it is the stage size in CSS px now, and only there while the grid is on.
+  // The preview canvas is a direct child sized 1:1 with the artboard in every layout.
   // The viewport tile layer is a direct child too, but sized to the stage, so it
   // is skipped — and anything whose aspect does not match the frame is not it.
   const frameWidth = Number.parseFloat(frame.style.width) || frame.getBoundingClientRect().width;

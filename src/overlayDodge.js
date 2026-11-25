@@ -98,17 +98,27 @@ function update() {
  * @since 0.87.79
  */
 export function initOverlayDodge() {
+  // update() makes the browser lay the page out, and these events can come in rapid bursts:
+  // one check at once, then one series after the last event.
+  const MIN_INTERVAL_MS = 250;
   let queued = false;
+  let lastUpdate = 0;
+  let settleTimers = [];
+  const run = () => {
+    lastUpdate = Date.now();
+    update();
+  };
   const schedule = () => {
-    if (queued) {return;}
-    queued = true;
-    requestAnimationFrame(() => {
-      queued = false;
-      update();
-    });
+    if (!queued && Date.now() - lastUpdate >= MIN_INTERVAL_MS) {
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        run();
+      });
+    }
     // Panels open/close with a transition, so re-check once they settled
-    setTimeout(update, 150);
-    setTimeout(update, 400);
+    for (const timer of settleTimers) {clearTimeout(timer);}
+    settleTimers = [setTimeout(run, 150), setTimeout(run, 400)];
   };
 
   // The drag handler measures the overlay position on pointerdown, so our offset

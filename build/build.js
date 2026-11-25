@@ -164,10 +164,38 @@ function extensionsPlugin(target) {
   };
 }
 
+/** Files whose per-pixel loops get the built-ins as module locals (src/localGlobals.js): under
+ * Tampermonkey every bare `Math` or `Map` is a Proxy lookup.
+ *
+ * Never esbuild's bundle-wide `inject`, and never a file that turns functions into page scripts
+ * (main.js, utilsMaptiler.js, ...): the renamed locals do not exist on the page, so the injected
+ * code dies on its first `new Map()` and takes the map hook with it. The build refuses those.
+ */
+const LOCAL_GLOBALS_FILES = /[\\/]src[\\/](?:Template|templateManager|templateChunkUtils|exp[\\/]\w+)\.js$/;
+// Alternate-build modules opt in with this marker.
+const LOCAL_GLOBALS_MARKER = '@local-globals';
+function localGlobalsPlugin() {
+  return {
+    name: 'local-globals',
+    setup(build) {
+      build.onLoad({ filter: LOCAL_GLOBALS_FILES }, (args) => {
+        const source = fs.readFileSync(args.path, 'utf8');
+        if (/[\\/]exp[\\/]/.test(args.path) && !source.includes(LOCAL_GLOBALS_MARKER)) return null;
+        if (/createElement\((['"])script\1\)|\bcontrolMapTiler\(/.test(source)) {
+          return { errors: [{ text: `${path.basename(args.path)} makes page scripts and cannot use localGlobals.js` }] };
+        }
+        const target = JSON.stringify(path.resolve('src/localGlobals.js'));
+        const names = [...fs.readFileSync('src/localGlobals.js', 'utf8').matchAll(/^\s+Local\w+ as (\w+)/gm)].map((m) => m[1]);
+        return { contents: `import { ${names.join(', ')} } from ${target}; ${source}`, loader: 'js' };
+      });
+    },
+  };
+}
+
 const resultEsbuild = await esbuild.build({
   entryPoints: ['src/main.js'], // "Infect" the files from this point (it spreads from this "patient 0")
   bundle: true, // Should the code be bundled?
-  ...(extensionsModule ? { plugins: [extensionsPlugin(extensionsModule)] } : {}),
+  plugins: [localGlobalsPlugin(), ...(extensionsModule ? [extensionsPlugin(extensionsModule)] : [])],
   outfile: 'dist/RusMarble.user.js', // The file the bundled code is exported to
   define: {
     __CSS_BM_FILE__: JSON.stringify(cssBmFile),

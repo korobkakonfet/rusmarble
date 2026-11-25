@@ -1174,9 +1174,7 @@ export async function teleportToGeoCoords(lat, lng, options = null) {
     }
     return;
   }
-  // Still no map: the exp build presses the site's random-teleport button with real input,
-  // its answer swapped for the target (overrideRandom) — a jump, no reload. Public builds press
-  // nothing on the site, so there is no fallback hook.
+  // Still no map: try the registered fallback, if any, before reloading the page.
   if (teleportPressFallback) {
     try {
       if (await teleportPressFallback(lat, lng)) return;
@@ -1202,8 +1200,7 @@ async function waitForMapHandle(ms) {
 /** @type {((lat: number, lng: number) => Promise<boolean>) | null} */
 let teleportPressFallback = null;
 
-/** Registers the no-map teleport fallback (exp: a trusted random-teleport press). It resolves
- * true when it moved the camera.
+/** Registers an optional no-map teleport fallback. It resolves true when it moved the camera.
  * @param {((lat: number, lng: number) => Promise<boolean>) | null} fn
  */
 export function setTeleportPressFallback(fn) {
