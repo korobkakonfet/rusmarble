@@ -391,6 +391,16 @@ export default class ApiManager {
     return /\bpaint\b/i.test(text) || /\bshare\b/i.test(text) || /\b#\s*\d+\b/.test(text);
   }
 
+  /** A button showing pixel coords as "X, Y". The space after the comma is required so
+   * thousands-separated amounts like "1,000" don't count.
+   */
+  #hasPixelLocationButton(element) {
+    if (!(element instanceof HTMLElement)) return false;
+    return Array.from(element.querySelectorAll('button'))
+      .some(button => /\b\d{1,7},\s+\d{1,7}\b/.test(button.textContent || '')
+        && !button.closest('#bm-display-coords-container'));
+  }
+
   getCloseButton() {
     /*
     Old .gap-2 UI:
@@ -441,7 +451,11 @@ export default class ApiManager {
       .filter(({ button }) => {
         if (seenButtons.has(button)) return false;
         seenButtons.add(button);
-        return true;
+        // Outside the `.selected-pixel` card, the generic dialog/modal selectors also match every
+        // other wplace dialog (Store, settings, ...), and the coords row ended up in their headers.
+        // Only accept such a panel when it actually shows a pixel location ("1337, 337").
+        if (button.closest('.selected-pixel')) return true;
+        return this.#hasPixelLocationButton(this.getPixelInfoRoot(button));
       });
     const scoredCandidates = candidates
       .map(({ button, selectorIndex }) => {
@@ -636,7 +650,10 @@ export default class ApiManager {
     const coordsPixel = [ this.coordsTilePixel[2], this.coordsTilePixel[3] ];
     const closeButton = this.getCloseButton();
     const infoRoot = this.getPixelInfoRoot(closeButton);
-    if (!closeButton || !infoRoot) return;
+    if (!closeButton || !infoRoot) {
+      this.#scheduleDisplayCoordsRetry(retryCount);
+      return;
+    }
 
     document.querySelectorAll('#bm-display-coords-container, #bm-display-coords1, #bm-display-coords2, #bm-display-coords-br')
       .forEach(element => {

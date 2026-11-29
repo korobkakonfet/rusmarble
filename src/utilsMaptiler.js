@@ -1,4 +1,4 @@
-import { consoleLog, consoleError, consoleWarn } from "./utils.js";
+import { consoleLog, consoleError, consoleWarn, setPageFlag } from "./utils.js";
 import { profiler } from './profiler.js';
 import { archiveTileUrl, decodeArchiveTile } from './archiveTileCodec.js';
 
@@ -842,19 +842,17 @@ export const themeList = {
 /** Layout themes that also restyle wplace's own UI with the skin of the same name. */
 const LAYOUT_THEME_SKINS = { halloween: 'halloween' };
 
-/** Sets `data-rm-theme` (the wplace skin overlay.css keys on) from the two places that can ask
- * for one: the map theme (setTheme, recorded in `data-rm-map-skin`) and RusMarble's layout theme
- * (`data-layout-theme` on #bm-overlay). The map theme's skin wins when both are set.
+/** The skin the map theme asked for (setTheme), '' for none. */
+let mapThemeSkin = '';
+
+/** Sets the `data-rm-theme` page flag (the wplace skin overlay.css keys on) from the two places
+ * that can ask for one: the map theme (setTheme) and RusMarble's layout theme (`data-layout-theme`
+ * on #bm-overlay). The map theme's skin wins when both are set.
  */
 export function syncSiteSkin() {
-  const root = document.documentElement;
   const layoutTheme = document.getElementById('bm-overlay')?.dataset?.layoutTheme ?? '';
-  const skin = root.dataset["rmMapSkin"] || LAYOUT_THEME_SKINS[layoutTheme] || '';
-  if (skin) {
-    if (root.dataset["rmTheme"] !== skin) root.dataset["rmTheme"] = skin;
-  } else if (root.dataset["rmTheme"] !== undefined) {
-    delete root.dataset["rmTheme"];
-  }
+  const skin = mapThemeSkin || LAYOUT_THEME_SKINS[layoutTheme] || '';
+  setPageFlag('data-rm-theme', skin || null);
 }
 
 const DEFERRED_THEME_RETRY_MS = 500;
@@ -867,12 +865,8 @@ export function setTheme(themeName) {
   if (!themeList[themeName]) return;
   const dataTheme = themeList[themeName][1];
   const skin = themeList[themeName][2];
-  document.documentElement.dataset["theme"] = dataTheme;
-  if (skin) {
-    document.documentElement.dataset["rmMapSkin"] = skin;
-  } else {
-    delete document.documentElement.dataset["rmMapSkin"];
-  }
+  document.documentElement.dataset["theme"] = dataTheme; // wplace's own attribute
+  mapThemeSkin = skin || '';
   syncSiteSkin();
   // Don't change the map style while drawing: the style is applied once the paint panel is closed.
   // The latest request wins. The site's own controls are never pressed for this.

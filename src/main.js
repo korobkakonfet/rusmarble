@@ -68,7 +68,7 @@ const hostContext = {
 };
 import { layoutLanguageOptions, normalizeLayoutLanguage, translateLayout, getLayoutThemeLabel as getLocalizedLayoutThemeLabel, getTemplateDisplayLabel as getLocalizedTemplateDisplayLabel, getTemplateCreateModeLabel, getChatBanTypeLabel, getColorSortLabel } from './layoutI18n.js';
 import { encodeChunkSampleBytes } from './templateChunkUtils.js';
-import { consoleLog, consoleWarn, consoleError, isDebugLoggingEnabled, consoleHelpersEnabled, selectAllCoordinateInputs, rgbToMeta, colorpalette, getOverlayCoords, sortByOptions, getCurrentColor, cleanUpCanvas, calculateTopLeftAndSize, testCanvasSize, downloadTile, createBitmapPreservingPixels, initMobileLayout, isMobileLayout, makePanelDraggable, registerFloatingPanel, findPaintPanelHeading, insertIntoPaintPanelToolbar, applyWidePalette } from './utils.js';
+import { consoleLog, consoleWarn, consoleError, isDebugLoggingEnabled, consoleHelpersEnabled, selectAllCoordinateInputs, rgbToMeta, colorpalette, getOverlayCoords, sortByOptions, getCurrentColor, cleanUpCanvas, calculateTopLeftAndSize, testCanvasSize, downloadTile, createBitmapPreservingPixels, initMobileLayout, isMobileLayout, makePanelDraggable, registerFloatingPanel, findPaintPanelHeading, insertIntoPaintPanelToolbar, applyWidePalette, setPageFlag, getPageFlag } from './utils.js';
 import { getCenterGeoCoords, getPixelPerWplacePixel, isMapMoving, getMapBounds, forceRefreshTiles, removeLayer, themeList, setTheme, isMapTilerLoaded, teleportToTileCoords, teleportToGeoCoords, coordsTileCoordsToGeoCoords, coordsGeoCoordsToTileCoords, doAfterMapFound, panMap, setZoom, getZoom, getCurrentTileSize, getMountedTemplateCanvasSourceIDs, setForcedTileRefreshSuppressed, applyArchiveBgLayerToMap, getArchiveBgDiag, loadArchiveTile, setTemplateSortIDLayersOpacity, registerBmCanvasRestoreOnStyleChange, projectGeoToScreen, unprojectScreenToGeo, getMapCanvasElement, findMapHandleButton, syncSiteSkin, jumpCameraTo} from './utilsMaptiler.js';
 import { buildFontFaceCss, BUNDLED_FONTS } from './fonts.js';
 // import { getCenterGeoCoords, addTemplate } from './utilsMaptiler.js';
@@ -98,7 +98,6 @@ const CHAT_MAX_TEXT_LEN = 300;
 const REPORT_REQUEST_EVENT_TYPE = 'bm-report-request';
 const SAFE_MODE_MESSAGE_TYPE = 'bm-safe-mode';
 const INJECTED_SAFE_MODE_STORAGE_KEY = 'bmSafeModeEnabled';
-const INJECTED_SAFE_MODE_ATTR = 'data-bm-safe-mode';
 const REPORT_CLICK_FALLBACK_MS = 5000;
 const REPORT_POST_SEND_HIDE_MS = 1000;
 const MAP_WORLD_WIDTH_PX = 2048 * 1000;
@@ -1661,7 +1660,7 @@ const normalizeTemplateRemoteStream = (value) => {
 };
 const isWplaceDarkTheme = () => {
   const theme = String(document.documentElement?.dataset?.theme ?? '').toLowerCase();
-  const skin = String(document.documentElement?.dataset?.rmTheme ?? '').toLowerCase();
+  const skin = String(getPageFlag('data-rm-theme') ?? '').toLowerCase();
   return theme === 'dark' || skin === 'halloween';
 };
 const applyWplaceThemeState = () => {
@@ -1686,7 +1685,9 @@ const observeWplaceTheme = () => {
       document.dispatchEvent(new CustomEvent('bm-layout-theme-changed', { detail: { layoutTheme: 'wplace' } }));
     }
   });
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-rm-theme', 'data-game-ui', 'data-standard-ui'] });
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-game-ui', 'data-standard-ui'] });
+  // RusMarble's own skin flag is a page flag on <body> (see setPageFlag in utils.js).
+  void waitForBody().then(() => observer.observe(document.body, { attributes: true, attributeFilter: ['data-rm-theme'] }));
   applyWplaceThemeState();
 };
 
@@ -1739,7 +1740,8 @@ const applyCustomThemeVars = (theme, colorsOverride = null, options = {}) => {
   const targets = getCustomThemeTargets(extraTarget);
   if (!targets.length) return;
   const names = getCustomThemeVarNames();
-  const root = document.documentElement;
+  // wplace's tokens are overridden on <body> (inherited by the whole UI), not inline on <html>.
+  const root = document.body;
 
   if (theme !== CUSTOM_LAYOUT_THEME) {
     for (const target of targets) {
@@ -1794,7 +1796,7 @@ const previewCustomThemeToken = (token, colorValue, extraTarget = null, applyToS
     }
   }
   if (token.siteVar && applyToSite) {
-    document.documentElement?.style.setProperty(token.siteVar, css);
+    document.body?.style.setProperty(token.siteVar, css);
   }
 };
 
@@ -1803,9 +1805,9 @@ const applyLayoutTheme = (value) => {
   if (!overlay) return;
   const nextTheme = normalizeLayoutTheme(value);
   overlay.dataset.layoutTheme = nextTheme;
-  // Floating windows live outside #bm-overlay, so the "wplace" theme's shape rules key off <html>.
-  // Not `bm-` prefixed: the CSS mangler would rename it in the stylesheet only.
-  document.documentElement.dataset.rmLayoutTheme = nextTheme;
+  // Floating windows live outside #bm-overlay, so the "wplace" theme's shape rules key off a page
+  // flag on <body>. Not `bm-` prefixed: the CSS mangler would rename it in the stylesheet only.
+  setPageFlag('data-rm-layout-theme', nextTheme);
   syncSiteSkin(); // the Halloween layout theme also skins wplace's UI
   applyWplaceThemeState();
   const notificationContainer = document.getElementById('bm-notification-container');
@@ -1824,7 +1826,7 @@ const applyLayoutTheme = (value) => {
  * keeps the editor's "Start from" in sync with overlay.css. The selector and `--bm-*` literals are
  * rewritten by the CSS mangler together with the stylesheet, so they still match after mangling.
  *
- * A theme that also has a wplace skin (`html[data-rm-theme="x"]`, e.g. Halloween) contributes
+ * A theme that also has a wplace skin (`body[data-rm-theme="x"]`, e.g. Halloween) contributes
  * that skin's daisyUI `--color-*` values too, as the wplace-UI tokens.
  *
  * @param {string} theme - A layout theme key other than `custom`.
@@ -1837,7 +1839,7 @@ const getBuiltInThemePalette = (theme) => {
   ];
   const values = new Map();
   const siteValues = new Map();
-  const skinSelector = `html[data-rm-theme="${theme}"]`;
+  const skinSelector = `body[data-rm-theme="${theme}"]`;
   for (const target of [...targets, { site: true, base: skinSelector, themed: skinSelector }]) {
     const into = target.site ? siteValues : values;
     for (const wanted of [target.base, target.themed]) {
@@ -1920,16 +1922,19 @@ const loadUiFontFile = () => {
 
 /** Applies a UI font choice to the live page (RusMarble windows, optionally wplace too).
  *
- * The family goes into `--rm-ui-font` on <html>, which overlay.css reads behind
- * `data-rm-ui-font` / `data-rm-site-font`. Neither name is `bm-` prefixed, so the CSS
+ * The family goes into `--rm-ui-font` on <body>, which overlay.css reads behind the
+ * `data-rm-ui-font` / `data-rm-site-font` page flags. Neither name is `bm-` prefixed, so the CSS
  * mangler leaves both alone. An uploaded file is registered with its own `@font-face`.
  *
  * @param {object} font - `{source, family, applyToSite}`
  * @param {object|null} file - The uploaded file, used when `font.source === 'file'`.
  */
 const applyUiFont = (font, file = uiFontFile) => {
-  const root = document.documentElement;
-  if (!root) return;
+  const root = document.body;
+  if (!root) {
+    void waitForBody().then(() => applyUiFont(font, file));
+    return;
+  }
   const normalized = normalizeUiFont(font);
   let faceStyle = document.getElementById('rm-ui-font-face');
   const faceCss = normalized.source === 'file' ? buildUiFontFaceCss(file) : '';
@@ -1949,8 +1954,8 @@ const applyUiFont = (font, file = uiFontFile) => {
   } else {
     root.style.removeProperty('--rm-ui-font');
   }
-  root.toggleAttribute('data-rm-ui-font', !!family);
-  root.toggleAttribute('data-rm-site-font', !!family && normalized.applyToSite);
+  setPageFlag('data-rm-ui-font', !!family);
+  setPageFlag('data-rm-site-font', !!family && normalized.applyToSite);
   balanceUiFont(normalized, file, family);
 };
 
@@ -1974,7 +1979,7 @@ const balanceUiFont = (normalized, file, family) => {
       faceStyle.textContent = buildBalancedFontFaceCss(UI_FONT_FILE_FAMILY, url, metrics);
     } else {
       faceStyle.textContent = buildBalancedFontFaceCss(UI_FONT_BALANCED_FAMILY, url, metrics);
-      document.documentElement.style.setProperty('--rm-ui-font', `"${UI_FONT_BALANCED_FAMILY}", ${family}`);
+      document.body?.style.setProperty('--rm-ui-font', `"${UI_FONT_BALANCED_FAMILY}", ${family}`);
     }
   });
 };
@@ -1989,12 +1994,11 @@ const previewCustomTheme = (colors, options = {}) => {
   document.dispatchEvent(new CustomEvent('bm-layout-theme-changed', { detail: { layoutTheme: CUSTOM_LAYOUT_THEME } }));
 };
 
+// Safe mode reaches the injected page script through the script tag's `bm-safe-mode` attribute,
+// localStorage and SAFE_MODE_MESSAGE_TYPE messages. It used to be mirrored onto <html> as
+// `data-bm-safe-mode` too, which FingerprintJS Pro collects (see setPageFlag in utils.js).
 function readInjectedSafeModeBootstrap() {
   try {
-    const attrValue = document.documentElement?.getAttribute(INJECTED_SAFE_MODE_ATTR);
-    if (attrValue === 'true' || attrValue === 'false') {
-      return attrValue;
-    }
     const storedValue = window.localStorage?.getItem(INJECTED_SAFE_MODE_STORAGE_KEY);
     if (storedValue === '1' || storedValue === 'true') {
       return 'true';
@@ -2007,8 +2011,6 @@ function readInjectedSafeModeBootstrap() {
 }
 
 function setInjectedSafeModeState(enabled, { broadcast = true } = {}) {
-  const normalized = enabled ? 'true' : 'false';
-  document.documentElement?.setAttribute(INJECTED_SAFE_MODE_ATTR, normalized);
   try {
     window.localStorage?.setItem(INJECTED_SAFE_MODE_STORAGE_KEY, enabled ? '1' : '0');
   } catch (_) {}
@@ -4249,7 +4251,6 @@ inject(() => {
   const fetchedBlobQueue = new Map(); // Blobs being processed
   const REPORT_EVENT_TYPE = 'bm-report-request';
   const SAFE_MODE_EVENT_TYPE = 'bm-safe-mode';
-  const SAFE_MODE_ATTR = 'data-bm-safe-mode';
   const safeModeStorageKey = script?.getAttribute('bm-safe-mode-storage-key') || 'bmSafeModeEnabled';
   let debugLoggingEnabled = script?.getAttribute('bm-debug') === 'true';
   let safeModeEnabled = false;
@@ -4258,10 +4259,6 @@ inject(() => {
     const scriptValue = script?.getAttribute('bm-safe-mode');
     if (scriptValue === 'true' || scriptValue === 'false') {
       return scriptValue === 'true';
-    }
-    const attrValue = document.documentElement?.getAttribute(SAFE_MODE_ATTR);
-    if (attrValue === 'true' || attrValue === 'false') {
-      return attrValue === 'true';
     }
     try {
       const storedValue = window.localStorage?.getItem(safeModeStorageKey);
@@ -4272,7 +4269,6 @@ inject(() => {
   };
   const syncSafeModeEnabled = (value) => {
     safeModeEnabled = value === true;
-    document.documentElement?.setAttribute(SAFE_MODE_ATTR, safeModeEnabled ? 'true' : 'false');
     try {
       window.localStorage?.setItem(safeModeStorageKey, safeModeEnabled ? '1' : '0');
     } catch (_) {}
@@ -4469,6 +4465,73 @@ inject(() => {
     });
   })();
 
+  // Template colour picking. wplace's eyedropper reads its own overlay, then pending pixels, then
+  // re-downloads the canvas tile on the main thread and reads the pixel from that. RusMarble's
+  // crosses are a separate map layer, so the picker never saw them. The userscript side sees the
+  // pick gesture first (capture phase) and arms the template colour under the pointer here with a
+  // synchronous event; the next main-thread fetch of that tile gets that one pixel filled in, so
+  // wplace's own picker selects the template colour. Map tiles load in workers and are untouched.
+  const PICK_ARM_EVENT_TYPE = 'rusmarble-template-pick-arm';
+  const PICK_ARM_TTL_MS = 1500;
+  let armedTemplatePick = null; // {tileX, tileY, px, py, rgba: [r,g,b,a], expires}
+  document.addEventListener(PICK_ARM_EVENT_TYPE, (event) => {
+    try {
+      const detail = typeof event.detail === 'string' ? JSON.parse(event.detail) : null;
+      armedTemplatePick = detail && Array.isArray(detail.rgba)
+        ? { ...detail, expires: Date.now() + PICK_ARM_TTL_MS }
+        : null;
+    } catch (_) {
+      armedTemplatePick = null;
+    }
+  });
+  const takeArmedTemplatePick = (url) => {
+    const pick = armedTemplatePick;
+    if (!pick || typeof url !== 'string') return null;
+    if (Date.now() > pick.expires) {
+      armedTemplatePick = null;
+      return null;
+    }
+    const match = /\/tiles\/(\d+)\/(\d+)\.png(?:[?#]|$)/.exec(url);
+    if (!match || Number(match[1]) !== pick.tileX || Number(match[2]) !== pick.tileY) return null;
+    armedTemplatePick = null; // one fetch per pick
+    return pick;
+  };
+  const applyTemplatePickToResponse = async (response, pick) => {
+    const tileSize = 1000;
+    let bitmap = null;
+    if (response.ok) {
+      bitmap = await createImageBitmap(await response.clone().blob());
+    } else if (response.status !== 404) {
+      return response; // let wplace see and handle the real error
+    }
+    const width = bitmap?.width || tileSize;
+    const height = bitmap?.height || tileSize;
+    if (pick.px >= width || pick.py >= height) {
+      bitmap?.close?.();
+      return response;
+    }
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext('2d');
+    if (bitmap) {
+      context.drawImage(bitmap, 0, 0);
+      bitmap.close?.();
+    }
+    const [r, g, b, a] = pick.rgba;
+    context.clearRect(pick.px, pick.py, 1, 1);
+    const pixel = context.createImageData(1, 1);
+    pixel.data[0] = r;
+    pixel.data[1] = g;
+    pixel.data[2] = b;
+    pixel.data[3] = a;
+    context.putImageData(pixel, pick.px, pick.py);
+    const blob = await canvas.convertToBlob({ type: 'image/png' });
+    const headers = new Headers(response.headers);
+    headers.set('content-type', 'image/png');
+    headers.delete('content-length');
+    headers.delete('content-encoding');
+    return new Response(blob, { status: 200, statusText: 'OK', headers });
+  };
+
   // Overrides fetch (main thread fallback — worker path above covers MapLibre workers)
   window.fetch = async function(...args) {
 
@@ -4487,6 +4550,17 @@ inject(() => {
         console.error('[archive tile] main-thread fetch rejected:', err?.message);
         throw err;
       });
+    }
+
+    const templatePick = safeModeEnabled ? null : takeArmedTemplatePick(endpointName);
+    if (templatePick) {
+      const pickResponse = await originalFetch.apply(this, args);
+      try {
+        return await applyTemplatePickToResponse(pickResponse, templatePick);
+      } catch (error) {
+        console.error(`%c${name}%c: Failed to apply the template colour pick: `, consoleStyle, '', error);
+        return pickResponse;
+      }
     }
 
     const isReportRequest = !safeModeEnabled && isReportUserEndpoint(endpointName);
@@ -4820,6 +4894,64 @@ const templateManager = new TemplateManager(name, version, overlayMain); // Cons
 templateManagerRef = templateManager;
 templateManager.setLivePixelsFetcher(getLiveTilePixels);
 const apiManager = new ApiManager(templateManager); // Constructs a new ApiManager object
+
+/** The colour of the top enabled template at a world pixel, as `[r, g, b, a]` for wplace's tile
+ * picker (#deface → alpha 0, i.e. Transparent), or `null` when no template pixel is there or its
+ * colour is not on the palette. Reads the chunk samples already decoded for progress; a tile
+ * whose samples are not in memory counts as empty.
+ */
+const getTemplatePickColorAt = (tileX, tileY, px, py) => {
+  for (const template of templateManager.templatesArray ?? []) {
+    if (!templateManager.isTemplateUserEnabled(template)) continue;
+    for (const tileKey of template.getChunkKeys()) {
+      const [tx, ty, cx, cy] = tileKey.split(',').map(Number);
+      if (tx !== tileX || ty !== tileY || px < cx || py < cy) continue;
+      let samples = null;
+      try { samples = template.decodeStoredChunkSamples(tileKey); } catch (_) {}
+      if (!samples) continue;
+      const sx = px - cx;
+      const sy = py - cy;
+      for (let s = 0; s < samples.count; s++) {
+        if (samples.x[s] !== sx || samples.y[s] !== sy) continue;
+        if ((samples.flags[s] & 1) !== 0) return [0, 0, 0, 0]; // TEMPLATE_CHUNK_SAMPLE_FLAG_DEFACE
+        if (samples.a[s] < 64) break; // the progress scan's transparency cut
+        const rgb = [samples.r[s], samples.g[s], samples.b[s]];
+        return rgbToMeta.has(rgb.join(',')) ? [...rgb, 255] : null;
+      }
+    }
+  }
+  return null;
+};
+
+/** Arms the page fetch hook (see PICK_ARM_EVENT_TYPE in the injected script) with the template
+ * colour under a wplace colour-pick gesture: a click with the eyedropper tool, or the instant
+ * eyedropper (middle click) while painting. Runs in the capture phase, before wplace's handlers
+ * start the pick, and never touches the palette itself — wplace's own picker selects the colour.
+ */
+const installTemplateColorPick = () => {
+  const PICK_ARM_EVENT_TYPE = 'rusmarble-template-pick-arm';
+  const arm = (event) => {
+    const canvas = getMapCanvasElement();
+    if (!canvas || !(event.target instanceof Node) || !canvas.parentElement?.contains(event.target)) return;
+    const isToolClick = event.type === 'click' && event.button === 0
+      && String(canvas.style.cursor || '').includes('color-picker');
+    const isInstantPick = event.type === 'mousedown' && event.button === 1
+      && !!document.querySelector('.game-paint-panel, .rounded-t-box');
+    if (!isToolClick && !isInstantPick) return;
+    const rect = canvas.getBoundingClientRect();
+    const geo = unprojectScreenToGeo(event.clientX - rect.left, event.clientY - rect.top);
+    if (!geo) return;
+    const [[tileX, tileY], [px, py]] = coordsGeoCoordsToTileCoords(geo[0], geo[1]);
+    const rgba = getTemplatePickColorAt(tileX, tileY, px, py);
+    // Always dispatched, so a pick with no template pixel clears an older armed one.
+    document.dispatchEvent(new CustomEvent(PICK_ARM_EVENT_TYPE, {
+      detail: JSON.stringify(rgba ? { tileX, tileY, px, py, rgba } : null),
+    }));
+  };
+  document.addEventListener('mousedown', arm, true);
+  document.addEventListener('click', arm, true);
+};
+installTemplateColorPick();
 // Effects that play when someone opens a pixel painted by a user who set them up.
 const pixelEffectsStore = createPixelEffectsStore({
   baseUrl: TEMPLATE_SYNC_BASE_URL,
@@ -7906,7 +8038,6 @@ const syncOverlayBrandLanguage = () => {
 
 const applyLayoutLanguage = (value = null) => {
   currentLayoutLanguage = normalizeLayoutLanguage(value ?? templateManager.getLayoutLanguage?.());
-  document.documentElement.dataset.bmLayoutLanguage = currentLayoutLanguage;
   const overlayElement = document.getElementById('bm-overlay');
   if (overlayElement) {
     overlayElement.classList.toggle('bm-layout-language-ru', currentLayoutLanguage === 'ru');
@@ -11452,8 +11583,10 @@ async function buildOverlayMain() {
     });
   }
 
+  // Installed once per page; the injected script itself also returns if the helpers exist.
+  let consoleBridgeInstalled = false;
   const installRusMarblePageConsoleBridge = () => {
-    if (!document.documentElement || document.documentElement.dataset.bmConsoleBridgeInstalled === '1') return;
+    if (!document.documentElement || consoleBridgeInstalled) return;
     const script = document.createElement('script');
     script.textContent = `
       (() => {
@@ -11517,7 +11650,7 @@ async function buildOverlayMain() {
         window.debugPaletteShift = () => sendRusMarbleCommand('palette-shift-debug');
       })();
     `;
-    document.documentElement.dataset.bmConsoleBridgeInstalled = '1';
+    consoleBridgeInstalled = true;
     document.documentElement.appendChild(script);
     script.remove();
   };

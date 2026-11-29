@@ -698,11 +698,71 @@ export function sleep(delay = 0) {
 }
 
 /* ------------------------------------------------------------------------- *
+ * Page-wide state flags
+ *
+ * RusMarble's page-wide flags (`data-rm-theme`, `data-rm-ui-font`, ...) live on
+ * <body>, never on <html>: FingerprintJS Pro (which wplace runs on
+ * `verification-required`) collects `document.documentElement.getAttributeNames()`,
+ * so every name RusMarble put on <html> was sent along with the identification
+ * request. Before <body> exists, flags are held and applied once it does.
+ * overlay.css keys on them as `body[data-rm-...]`.
+ * ------------------------------------------------------------------------- */
+
+const pendingPageFlags = new Map();
+let pageFlagObserver = null;
+
+const writePageFlag = (body, name, value) => {
+  if (value === null || value === undefined || value === false) {
+    body.removeAttribute(name);
+  } else {
+    const text = value === true ? '' : String(value);
+    if (body.getAttribute(name) !== text) {body.setAttribute(name, text);}
+  }
+};
+
+/** Sets (string / true) or clears (null / undefined / false) a page-wide flag on <body>.
+ * @param {string} name - Attribute name, `data-rm-*`
+ * @param {string|boolean|null|undefined} value
+ * @since 0.87.159
+ */
+export function setPageFlag(name, value) {
+  const body = document.body;
+  if (body) {
+    writePageFlag(body, name, value);
+    return;
+  }
+  pendingPageFlags.set(name, value);
+  if (pageFlagObserver || !document.documentElement) {return;}
+  pageFlagObserver = new MutationObserver(() => {
+    if (!document.body) {return;}
+    pageFlagObserver.disconnect();
+    pageFlagObserver = null;
+    for (const [flag, flagValue] of pendingPageFlags) {writePageFlag(document.body, flag, flagValue);}
+    pendingPageFlags.clear();
+  });
+  pageFlagObserver.observe(document.documentElement, { childList: true });
+}
+
+/** Reads a page-wide flag: its string value, '' when set without one, null when unset.
+ * @param {string} name - Attribute name, `data-rm-*`
+ * @returns {string|null}
+ * @since 0.87.159
+ */
+export function getPageFlag(name) {
+  if (pendingPageFlags.has(name)) {
+    const value = pendingPageFlags.get(name);
+    if (value === null || value === undefined || value === false) {return null;}
+    return value === true ? '' : String(value);
+  }
+  return document.body?.getAttribute(name) ?? null;
+}
+
+/* ------------------------------------------------------------------------- *
  * Mobile layout detection
  *
  * The script has to work on phones as well as desktops. Rather than sprinkling
- * `window.innerWidth` checks around, everything keys off a single flag that is
- * mirrored onto `<html data-bm-mobile="1">` so CSS and JS always agree.
+ * `window.innerWidth` checks around, everything keys off a single flag
+ * (`isMobileLayout()`, `onMobileLayoutChange()`) so the layout code agrees.
  * ------------------------------------------------------------------------- */
 
 /** Media query that decides whether the mobile layout is active.
@@ -752,7 +812,7 @@ export function onMobileLayoutChange(callback) {
   return () => {mobileLayoutListeners.delete(callback);};
 }
 
-/** Starts mirroring the mobile-layout flag onto the document element.
+/** Starts tracking the mobile-layout flag and notifying `onMobileLayoutChange` listeners.
  * Safe to call more than once; only the first call installs listeners.
  * @since 0.87.70
  */
@@ -762,14 +822,6 @@ export function initMobileLayout() {
     const next = query ? query.matches : false;
     const changed = next !== mobileLayoutActive;
     mobileLayoutActive = next;
-    const root = document.documentElement;
-    if (root) {
-      if (next) {
-        root.setAttribute('data-bm-mobile', '1');
-      } else {
-        root.removeAttribute('data-bm-mobile');
-      }
-    }
     if (changed) {
       for (const listener of mobileLayoutListeners) {
         try {
@@ -1045,11 +1097,11 @@ export function findPaintPanelHeading(swatch) {
  * @param {...Element} elements - Controls to insert, in the order they should appear.
  */
 /** Turns the legacy wide paint palette styling in overlay.css on or off; it is keyed on
- * `data-rm-wide-palette` on <html>.
+ * the `data-rm-wide-palette` page flag (see setPageFlag).
  * @param {boolean} enabled
  */
 export function applyWidePalette(enabled) {
-  document.documentElement.toggleAttribute('data-rm-wide-palette', !!enabled);
+  setPageFlag('data-rm-wide-palette', !!enabled);
 }
 
 export function insertIntoPaintPanelToolbar(heading, ...elements) {

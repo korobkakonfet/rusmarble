@@ -15,9 +15,6 @@ if (!window.OffscreenCanvas) {
   }
 }
 
-if (!Array.prototype.extend) {
-  // Just like .push(...x)
-  Array.prototype.extend = function (elements) {
-    elements.forEach(element => this.push(element));
-  }
-}
+// No Array.prototype additions: the page shares the prototype, so an extra enumerable method is
+// visible to wplace's scripts (it shows up in every for...in over an array). The old
+// Array.prototype.extend had no callers.
