@@ -531,6 +531,14 @@ export function buildUserSettingsSection({
             window.buildTemplateFilterList?.();
           });
         }).buildElement()
+        .addCheckbox({'id': 'bm-gpu-overlay-enabled', 'textContent': t('settings.gpuOverlay'), 'title': t('settings.gpuOverlay.title'), 'checked': templateManager.isGpuOverlayEnabled()}, (instance, label, checkbox) => {
+          label.title = t('settings.gpuOverlay.title');
+          checkbox.addEventListener('change', async () => {
+            await templateManager.setGpuOverlay(checkbox.checked);
+            // Every mounted chunk belongs to the other mode now, so the whole overlay is redrawn.
+            templateManager.createOverlayOnMapVisibleFirst();
+          });
+        }).buildElement()
         .addCheckbox({'id': 'bm-debug-logs-enabled', 'textContent': t('settings.debugLogs'), 'checked': templateManager.isDebugLoggingEnabled()}, (instance, label, checkbox) => {
           checkbox.addEventListener('change', () => {
             templateManager.setDebugLoggingEnabled(checkbox.checked);

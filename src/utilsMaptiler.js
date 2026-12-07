@@ -408,6 +408,8 @@ export async function addTemplateCanvas(sortID, tileName, templateSize, source, 
   };
   let prefix = "BM"; // avoid that mangleSelectors
   const sourceID = `${prefix}-${usage}-${tileName}-${sortID}`; // tileName before sortID so startsWith() works
+  // Back from GPU mode: take it off the GPU layer, or it would be drawn twice.
+  if (gpuOverlayIds.has(sourceID)) removeGpuOverlayIds([sourceID]);
   bmCanvas[usage][sourceID] = [geoCoords1, geoCoords2];
   await syncTemplateCanvasSource({ id: sourceID }, source);
 
@@ -430,10 +432,25 @@ export async function addTemplateCanvas(sortID, tileName, templateSize, source, 
         ));
         map["moveLayer"](sourceID, fixNextLayer);
       }
+      const canvasSource = map["getSource"](sourceID);
+      // The same source ID can come back covering a different area: a chunk's first overlay cell
+      // carries the chunk's own key, and a chunk switches between one whole canvas and a grid of
+      // cells as the zoom and viewport change. Without this the new canvas was stretched over
+      // the old area. Only set when it changed, since setCoordinates re-places the source.
+      const nextCoordinates = [
+        [geoCoords1[1], geoCoords1[0]],
+        [geoCoords2[1], geoCoords1[0]],
+        [geoCoords2[1], geoCoords2[0]],
+        [geoCoords1[1], geoCoords2[0]],
+      ];
+      const currentCoordinates = canvasSource?.["coordinates"];
+      if (canvasSource && typeof canvasSource["setCoordinates"] === "function"
+        && JSON.stringify(currentCoordinates) !== JSON.stringify(nextCoordinates)) {
+        canvasSource["setCoordinates"](nextCoordinates);
+      }
       // animate:false means MapLibre uploads the canvas texture once and never again, so a
       // content update has to be pushed by hand. pause() runs prepare() while _playing is still
       // true, which re-uploads exactly once instead of once per frame.
-      const canvasSource = map["getSource"](sourceID);
       if (canvasSource && typeof canvasSource["play"] === "function") {
         canvasSource["play"]();
         canvasSource["pause"]();
@@ -622,7 +639,8 @@ export function registerBmCanvasRestoreOnStyleChange() {
           const sortID = sourceID.slice(sourceID.lastIndexOf("-") + 1);
           return hiddenSortIDs.has(sortID);
         };
-        Object.entries(canvas[usage]).forEach(([sourceID, [geoCoords1, geoCoords2]]) => {
+        Object.entries(canvas[usage]).forEach(([sourceID, [geoCoords1, geoCoords2, kind]]) => {
+          if (kind === "gpu") return; // drawn by the GPU layer, re-added below
           const restoredOpacity = isHidden(sourceID) ? 0 : 1;
           if (!map["getSource"](sourceID)) {
             map["addSource"](sourceID, {
@@ -660,8 +678,20 @@ export function registerBmCanvasRestoreOnStyleChange() {
         });
       });
     };
-    bmCanvasRestore.name = handlerName;
-    map["on"]("styledata", bmCanvasRestore);
+    // The GPU overlay layer is part of the style too. Its layer object is kept on
+    // document.head.__bmGpuOverlay, so re-adding it needs nothing from outside this function.
+    const restoreGpuLayer = () => {
+      const gpu = document.head["__bmGpuOverlay"];
+      if (!gpu?.layer || gpu.failed || !gpu.order?.length) return;
+      if (map["getLayer"](gpu.layer.id)) { try { gpu.fixOrder?.(); } catch (_) {} return; }
+      const order = map["getLayersOrder"]?.() ?? [];
+      const before = order.find((id) => id.startsWith("BM" + "-error-") || id === "pixel-hover-ghost");
+      try { map["addLayer"](gpu.layer, before); } catch (_) {}
+    };
+    const restoreAll = bmCanvasRestore;
+    const bmCanvasRestoreWithGpu = () => { restoreAll(); restoreGpuLayer(); };
+    Object.defineProperty(bmCanvasRestoreWithGpu, "name", { value: handlerName });
+    map["on"]("styledata", bmCanvasRestoreWithGpu);
   }, bmCanvas);
 }
 
@@ -684,6 +714,7 @@ export function removeLayer(usage = null, sortID = null) {
       }
     });
   })
+  removeGpuOverlayIds(toRemove);
   return controlMapTiler((map, toRemove, bmCanvas) => {
     document.head["__bmCanvas"] = bmCanvas; // sync bmCanvas to document
     toRemove.forEach(sourceID => {
@@ -712,6 +743,9 @@ export function getUsageLayersOpacity(usage) {
 
 export function setUsageLayersOpacity(usage, opacity) {
   usageLayersOpacity[usage] = opacity;
+  if (usage === 'overlay' && gpuOverlayIds.size) {
+    try { controlMapTiler(bmGpuOverlayPageOp, 'usageOpacity', opacity); } catch (_) {}
+  }
   const sourceIDs = Object.keys(bmCanvas[usage] ?? {});
   if (!sourceIDs.length) return;
   controlMapTiler((map, sourceIDs, opacity) => {
@@ -739,6 +773,7 @@ export function setTemplateSortIDLayersOpacity(sortID, opacity) {
     if (opacity === 0) hidden.add(String(sortID)); else hidden.delete(String(sortID));
     document.head['__bmHiddenSortIDs'] = hidden;
   } catch (_) {}
+  try { controlMapTiler(bmGpuOverlayPageOp, 'hidden', { sortID: String(sortID), hidden: opacity === 0 }); } catch (_) {}
   // matches both per-tile IDs (BM-overlay-tileKey-sortID) and full-canvas IDs (BM-overlay-full-sortID)
   const sourceIDs = Object.keys(bmCanvas['overlay'] ?? {}).filter(id => id.endsWith(suffix));
   if (!sourceIDs.length) return;
@@ -756,6 +791,7 @@ export function removeTemplateCanvasSources(sourceIDs, usage = "overlay") {
     ? sourceIDs.filter((sourceID) => typeof sourceID === 'string' && sourceID)
     : [];
   if (!safeSourceIDs.length) return;
+  removeGpuOverlayIds(safeSourceIDs);
 
   safeSourceIDs.forEach((sourceID) => {
     if (bmCanvas[usage]?.[sourceID] !== undefined) {
@@ -787,6 +823,12 @@ export function getMountedTemplateCanvasSourceIDs(usage = "overlay", sourceIDs =
     ? sourceIDs.filter((sourceID) => typeof sourceID === 'string' && sourceID)
     : Object.keys(bmCanvas[usage] ?? {});
   if (!safeSourceIDs.length) return [];
+  // GPU-drawn IDs have no map source or layer of their own; their canvas is what is mounted.
+  const gpuMounted = safeSourceIDs.filter((id) => gpuOverlayIds.has(id) && document.getElementById(id));
+  if (gpuMounted.length) {
+    const rest = safeSourceIDs.filter((id) => !gpuOverlayIds.has(id));
+    return rest.length ? [...gpuMounted, ...getMountedTemplateCanvasSourceIDs(usage, rest)] : gpuMounted;
+  }
 
   try {
     return controlMapTiler((map, sourceIDs) => {
@@ -1002,7 +1044,10 @@ export function setTheme(themeName) {
               layer === hoverLayerName + "-ghost"
             ));
             consoleLog("nextLayer", nextLayer);
-            Object.entries(bmCanvas[usage]).forEach(([sourceID, [geoCoords1, geoCoords2]]) => {
+            Object.entries(bmCanvas[usage]).forEach(([sourceID, [geoCoords1, geoCoords2, kind]]) => {
+              // Drawn by the GPU overlay layer. Its canvas holds the 1x texture, so mounting it
+              // as a canvas source showed every template pixel as a filled block over the crosses.
+              if (kind === "gpu") return;
               if (!map["getSource"](sourceID)) {
                 map["addSource"](sourceID, {
                   "type": "canvas",
@@ -1591,3 +1636,482 @@ export function getCurrentTileSize() {
 
 
 
+
+// ── GPU overlay ──────────────────────────────────────────────────────────────────────────────
+// One MapLibre custom layer draws every overlay chunk as a textured quad from a 1x texture (one
+// texel per template pixel). The fragment shader draws the cross/dot/fill mask per sub-pixel, so
+// crosses are crisp at every zoom without the 25x-larger rasters the canvas sources needed, and
+// zooming never re-renders anything. Chunk pixels travel through hidden <canvas> elements (shared
+// DOM, like the canvas sources); everything else is small JSON passed to bmGpuOverlayPageOp.
+
+/** Runs on the page side, with wplace's map. It must stay self-contained -- controlMapTiler may
+ * stringify it into a page script -- so it references nothing from this module, only its
+ * arguments and browser globals. State lives on document.head.__bmGpuOverlay.
+ * @param {object} map - MapLibre map
+ * @param {string} op - 'upsert' | 'remove' | 'mask' | 'hidden' | 'usageOpacity' | 'ensure' | 'status'
+ * @param {*} payload
+ * @returns {*} For 'upsert'/'ensure': whether the layer is up and working.
+ */
+function bmGpuOverlayPageOp(map, op, payload) {
+  const layerId = "BM" + "-overlay-gpu";
+  const head = document.head;
+  let state = head["__bmGpuOverlay"];
+  if (!state) {
+    state = {
+      entries: {}, // sourceID -> { x, y, w, h, sortID, version, texVersion, tex }
+      order: [], // sourceIDs in mount order (later ones draw on top)
+      mask: { draw: 5, bits: [1], lowAlpha: 0.35, version: 1 },
+      hidden: {},
+      usageOpacity: 1,
+      failed: false,
+      error: null,
+      layer: null,
+      glState: null,
+    };
+    head["__bmGpuOverlay"] = state;
+  }
+  const repaint = () => { try { map["triggerRepaint"]?.(); } catch (_) {} };
+  const deleteTexture = (entry) => {
+    if (entry?.tex && state.glState?.gl) {
+      try { state.glState.gl.deleteTexture(entry.tex); } catch (_) {}
+    }
+    if (entry) { entry.tex = null; entry.texVersion = -1; }
+  };
+
+  /** Keep the layer above wplace's pixel layer. wplace re-adds that layer (style changes, its own
+   * refreshes) after ours exists, which leaves the overlay drawn underneath opaque canvas pixels:
+   * it renders every frame and nothing shows. Canvas overlays have the same guard. */
+  const fixOrder = () => {
+    const order = map["getLayersOrder"]?.() ?? [];
+    const index = order.indexOf(layerId);
+    const artIndex = order.indexOf("pixel-art-layer");
+    if (index < 0 || artIndex < 0 || index > artIndex) return false;
+    const before = order.slice(artIndex + 1).find((id) => id.startsWith("BM" + "-error-") || id === "pixel-hover-ghost");
+    try { map["moveLayer"](layerId, before); } catch (_) { return false; }
+    if (state.diag) state.diag.reordered = (state.diag.reordered ?? 0) + 1;
+    return true;
+  };
+  state.fixOrder = fixOrder;
+
+  const createLayer = () => {
+    const vertexSource = [
+      "attribute vec2 a_pos;",
+      "uniform mat4 u_matrix;",
+      "uniform vec2 u_size;",
+      "varying vec2 v_px;",
+      "void main() {",
+      "  v_px = a_pos * u_size;",
+      "  gl_Position = u_matrix * vec4(v_px, 0.0, 1.0);",
+      "}",
+    ].join("\n");
+    const fragmentSource = [
+      "#ifdef GL_FRAGMENT_PRECISION_HIGH",
+      "precision highp float;",
+      "#else",
+      "precision mediump float;",
+      "#endif",
+      "uniform sampler2D u_tex;",
+      // The mask as bit rows (bit x of row y = sub-pixel x,y), up to 11x11. Uniforms rather than a
+      // mask texture: a texture that is incomplete or unbound on some driver samples as alpha 1,
+      // which silently turns every cross into a filled block.
+      "uniform float u_maskRows[11];",
+      "uniform vec2 u_size;",
+      "uniform float u_draw;",
+      "uniform float u_subPx;",
+      "uniform float u_lowAlpha;",
+      "uniform float u_opacity;",
+      "varying vec2 v_px;",
+      "float maskAt(vec2 s) {",
+      "  float row = 0.0;",
+      "  for (int i = 0; i < 11; i++) { if (float(i) == s.y) row = u_maskRows[i]; }",
+      "  return mod(floor(row / exp2(s.x)), 2.0);",
+      "}",
+      // Premultiplied colour of one sub-pixel cell, given in chunk sub-pixel coordinates.
+      "vec4 subCell(vec2 cellPos) {",
+      "  vec2 texel = floor(cellPos / u_draw);",
+      "  if (texel.x < 0.0 || texel.y < 0.0 || texel.x >= u_size.x || texel.y >= u_size.y) return vec4(0.0);",
+      "  vec4 c = texture2D(u_tex, (texel + 0.5) / u_size);",
+      "  if (c.a <= 0.0) return vec4(0.0);",
+      "  vec2 s = cellPos - texel * u_draw;",
+      "  if (c.a < 1.5 / 255.0) {",
+      // Alpha 1 marks an erase pixel in 'crossed' style: an X along both diagonals, alternating
+      // dark and light so it reads over any canvas colour.
+      "    bool onCross = abs(s.x - s.y) < 0.5 || abs(s.x + s.y - (u_draw - 1.0)) < 0.5;",
+      "    float light = mod(s.x + s.y, 2.0);",
+      "    return onCross ? vec4(vec3(light) * (200.0 / 255.0), 200.0 / 255.0) : vec4(0.0);",
+      "  }",
+      "  float a = c.a * maskAt(s);",
+      "  return vec4(c.rgb * a, a);",
+      "}",
+      "void main() {",
+      "  vec2 cell = clamp(floor(v_px), vec2(0.0), u_size - 1.0);",
+      "  vec4 c = texture2D(u_tex, (cell + 0.5) / u_size);",
+      "  if (c.a <= 0.0) discard;",
+      // How much of the mask this screen pixel covers. A cross sub-pixel is often smaller than a
+      // screen pixel; sampling one point per pixel then hits or misses the arms at random and the
+      // crosses break up. Averaging the cells under the pixel's footprint (a box filter) keeps
+      // them readable, and is the same as point sampling once a sub-pixel spans several pixels.
+      "  float footprint = 1.0 / max(u_subPx, 0.001);",
+      "  vec4 sharp = vec4(0.0);",
+      // Below ~0.45 screen px per sub-pixel even the box filter beats against the cross period
+      // (moire), so the average takes over there; full crosses from 0.65.
+      "  float sharpness = clamp((u_subPx - 0.45) / 0.2, 0.0, 1.0);",
+      "  if (sharpness > 0.0) {",
+      "    vec2 g = v_px * u_draw;",
+      "    vec2 lo = g - 0.5 * footprint;",
+      "    vec2 hi = g + 0.5 * footprint;",
+      "    vec2 start = floor(lo);",
+      "    for (int j = 0; j < 4; j++) {",
+      "      float cy = start.y + float(j);",
+      "      if (cy >= hi.y) break;",
+      "      float oy = min(hi.y, cy + 1.0) - max(lo.y, cy);",
+      "      for (int i = 0; i < 4; i++) {",
+      "        float cx = start.x + float(i);",
+      "        if (cx >= hi.x) break;",
+      "        float ox = min(hi.x, cx + 1.0) - max(lo.x, cx);",
+      "        sharp += subCell(vec2(cx, cy)) * (ox * oy);",
+      "      }",
+      "    }",
+      "    sharp /= footprint * footprint;",
+      "  }",
+      // Well under a screen pixel per sub-pixel: the pixel's average (the old zoomed-out look).
+      "  vec4 soft = c.a < 1.5 / 255.0",
+      "    ? vec4(vec3(0.5) * (200.0 / 255.0) * u_lowAlpha, (200.0 / 255.0) * u_lowAlpha)",
+      "    : vec4(c.rgb * c.a * u_lowAlpha, c.a * u_lowAlpha);",
+      "  vec4 o = mix(soft, sharp, sharpness) * u_opacity;",
+      "  if (o.a <= 0.0) discard;",
+      "  gl_FragColor = o;",
+      "}",
+    ].join("\n");
+    const compile = (gl, type, source) => {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(shader);
+        gl.deleteShader(shader);
+        throw new Error("shader: " + log);
+      }
+      return shader;
+    };
+    return {
+      "id": layerId,
+      "type": "custom",
+      "renderingMode": "2d",
+      "onAdd": (_map, gl) => {
+        try {
+          const program = gl.createProgram();
+          gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, vertexSource));
+          gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, fragmentSource));
+          gl.linkProgram(program);
+          if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            throw new Error("link: " + gl.getProgramInfoLog(program));
+          }
+          const buffer = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+          state.glState = {
+            gl, program, buffer, maskVersion: -1, maskRows: new Float32Array(11),
+            aPos: gl.getAttribLocation(program, "a_pos"),
+            uMatrix: gl.getUniformLocation(program, "u_matrix"),
+            uSize: gl.getUniformLocation(program, "u_size"),
+            uTex: gl.getUniformLocation(program, "u_tex"),
+            uMaskRows: gl.getUniformLocation(program, "u_maskRows"),
+            uDraw: gl.getUniformLocation(program, "u_draw"),
+            uSubPx: gl.getUniformLocation(program, "u_subPx"),
+            uLowAlpha: gl.getUniformLocation(program, "u_lowAlpha"),
+            uOpacity: gl.getUniformLocation(program, "u_opacity"),
+            matrix: new Float32Array(16),
+          };
+          // Textures belong to the context; a re-added layer (style change) uploads them again.
+          Object.values(state.entries).forEach((entry) => { entry.tex = null; entry.texVersion = -1; });
+        } catch (error) {
+          state.failed = true;
+          state.error = String(error?.message || error);
+          state.glState = null;
+        }
+      },
+      "onRemove": (_map, gl) => {
+        const g = state.glState;
+        if (!g || g.gl !== gl) return;
+        Object.values(state.entries).forEach(deleteTexture);
+        try { gl.deleteBuffer(g.buffer); gl.deleteProgram(g.program); } catch (_) {}
+        state.glState = null;
+      },
+      "render": (gl, args) => {
+        const g = state.glState;
+        const diag = (state.diag ??= { renders: 0, drawn: 0, uploads: 0, matrix: null, glError: 0, centerClip: null });
+        diag.renders++;
+        // Checked from here because wplace can re-add its layer at any moment. Moving a layer
+        // mid-frame is not safe, so the move runs right after this frame.
+        if ((diag.renders & 31) === 1 && !state.orderCheckPending) {
+          state.orderCheckPending = true;
+          setTimeout(() => {
+            state.orderCheckPending = false;
+            try {
+              const order = map["getLayersOrder"]?.() ?? [];
+              diag.layerIndex = order.indexOf(layerId);
+              diag.artLayerIndex = order.indexOf("pixel-art-layer");
+              diag.layerCount = order.length;
+              if (state.fixOrder?.()) repaint();
+            } catch (_) {}
+          }, 0);
+        }
+        if (!g || g.gl !== gl || state.usageOpacity <= 0 || !state.order.length) return;
+        // Which matrix maps mercator coordinates (0..1) to clip space differs by MapLibre version:
+        // <5 passes it directly, 5 passes an object whose fields are in different units. Rather
+        // than trust a version, take the candidate that puts the map centre in the middle of the
+        // screen. `scale` is what mercator coordinates must be multiplied by for that matrix.
+        const zoomNow = Number(map["getZoom"]?.()) || 0;
+        const worldSize = 512 * Math.pow(2, zoomNow);
+        const candidates = [];
+        if (Array.isArray(args) || ArrayBuffer.isView(args)) {
+          candidates.push(["matrix", args, 1]);
+        } else if (args) {
+          const projectionData = args["defaultProjectionData"];
+          // The transform's own matrix first: MapLibre keeps it in float64, while mainMatrix is a
+          // float32 copy made for uniforms, which puts crosses up to half a screen pixel off the
+          // canvas grid at street zoom.
+          candidates.push(
+            ["modelViewProjectionMatrix", args["modelViewProjectionMatrix"], 1],
+            ["modelViewProjectionMatrix*worldSize", args["modelViewProjectionMatrix"], worldSize],
+            ["mainMatrix", projectionData?.["mainMatrix"], 1],
+            ["fallbackMatrix", projectionData?.["fallbackMatrix"], 1],
+          );
+        }
+        let projection = null;
+        let projectionScale = 1;
+        let chosen = null;
+        try {
+          const center = map["getCenter"]?.();
+          const centerX = (center["lng"] + 180) / 360;
+          const centerY = (180 - (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + center["lat"] * Math.PI / 360))) / 360;
+          for (const [kind, matrix, scale] of candidates) {
+            if (!matrix || matrix.length !== 16) continue;
+            const x = matrix[0] * centerX * scale + matrix[4] * centerY * scale + matrix[12];
+            const y = matrix[1] * centerX * scale + matrix[5] * centerY * scale + matrix[13];
+            const w = matrix[3] * centerX * scale + matrix[7] * centerY * scale + matrix[15];
+            if (w > 0 && Math.abs(x / w) < 0.75 && Math.abs(y / w) < 0.75) {
+              projection = matrix; projectionScale = scale; chosen = kind;
+              diag.centerClip = [x / w, y / w];
+              break;
+            }
+          }
+        } catch (_) {}
+        if (!projection) {
+          const first = candidates.find(([, matrix]) => matrix && matrix.length === 16);
+          if (!first) { diag.matrix = "none"; return; }
+          [chosen, projection, projectionScale] = first;
+          chosen += " (unverified)";
+        }
+        diag.matrix = chosen;
+        const mask = state.mask;
+        gl.useProgram(g.program);
+        gl.bindBuffer(gl.ARRAY_BUFFER, g.buffer);
+        gl.enableVertexAttribArray(g.aPos);
+        gl.vertexAttribPointer(g.aPos, 2, gl.FLOAT, false, 0, 0);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.STENCIL_TEST);
+        gl.disable(gl.CULL_FACE);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        if (g.maskVersion !== mask.version) {
+          const size = Math.max(1, Math.min(11, mask.draw | 0));
+          g.maskRows.fill(0);
+          for (let y = 0; y < size; y++) {
+            let row = 0;
+            for (let x = 0; x < size; x++) if (mask.bits[y * size + x]) row += Math.pow(2, x);
+            g.maskRows[y] = row;
+          }
+          g.maskVersion = mask.version;
+        }
+        // Device pixels per wplace pixel: the world is 512 * 2^zoom CSS px wide, 2048000 pixels.
+        const zoom = Number(map["getZoom"]?.()) || 0;
+        const devicePxPerPixel = 512 * Math.pow(2, zoom) / 2048000 * (window.devicePixelRatio || 1);
+        gl.uniform1i(g.uTex, 0);
+        gl.uniform1fv(g.uMaskRows, g.maskRows);
+        gl.uniform1f(g.uDraw, Math.max(1, mask.draw));
+        gl.uniform1f(g.uSubPx, devicePxPerPixel / Math.max(1, mask.draw));
+        diag.zoom = zoom;
+        diag.devicePxPerPixel = devicePxPerPixel;
+        diag.subPx = devicePxPerPixel / Math.max(1, mask.draw);
+        diag.sharpness = Math.min(1, Math.max(0, (diag.subPx - 0.45) / 0.2));
+        diag.mask = { draw: mask.draw, rows: Array.from(g.maskRows.slice(0, Math.max(1, mask.draw | 0))), lowAlpha: mask.lowAlpha, version: mask.version };
+        gl.uniform1f(g.uLowAlpha, mask.lowAlpha);
+        gl.uniform1f(g.uOpacity, state.usageOpacity);
+        gl.activeTexture(gl.TEXTURE0);
+        const scale = projectionScale / 2048000; // wplace pixels -> the chosen matrix's units
+        const m = g.matrix;
+        let drawn = 0;
+        for (const id of state.order) {
+          const entry = state.entries[id];
+          if (!entry || state.hidden[entry.sortID]) continue;
+          if (entry.texVersion !== entry.version || !entry.tex) {
+            const canvas = document.getElementById(id);
+            if (!canvas || !canvas.width || !canvas.height) continue;
+            if (!entry.tex) entry.tex = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+            diag.uploads++;
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            entry.texVersion = entry.version;
+          } else {
+            gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+          }
+          // projection * translate(origin) * scale: vertices stay chunk-local pixels, so the shader
+          // never sees full-size mercator coordinates, whose float32 precision is coarser than a
+          // sub-pixel at high zoom. The product is formed here in float64.
+          const ox = entry.x * scale;
+          const oy = entry.y * scale;
+          for (let i = 0; i < 4; i++) {
+            m[i] = projection[i] * scale;
+            m[4 + i] = projection[4 + i] * scale;
+            m[8 + i] = projection[8 + i];
+            m[12 + i] = ox * projection[i] + oy * projection[4 + i] + projection[12 + i];
+          }
+          gl.uniformMatrix4fv(g.uMatrix, false, m);
+          gl.uniform2f(g.uSize, entry.w, entry.h);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          drawn++;
+        }
+        diag.drawn = drawn;
+        diag.entries = state.order.length;
+        diag.glError = gl.getError();
+      },
+    };
+  };
+
+  const ensureLayer = () => {
+    if (state.failed) return false;
+    if (!map["getLayer"](layerId)) {
+      state.layer ??= createLayer();
+      const order = map["getLayersOrder"]?.() ?? [];
+      const before = order.find((id) => id.startsWith("BM" + "-error-") || id === "pixel-hover-ghost");
+      try {
+        map["addLayer"](state.layer, before);
+      } catch (error) {
+        state.failed = true;
+        state.error = String(error?.message || error);
+        return false;
+      }
+    }
+    fixOrder();
+    return !state.failed;
+  };
+
+  if (op === "upsert") {
+    const id = payload.id;
+    // The same ID may still be a canvas source from canvas mode; two copies would double-draw.
+    try {
+      if (map["getLayer"](id)) map["removeLayer"](id);
+      if (map["getSource"](id)) map["removeSource"](id);
+    } catch (_) {}
+    const previous = state.entries[id];
+    state.entries[id] = {
+      x: payload.x, y: payload.y, w: payload.w, h: payload.h, sortID: String(payload.sortID),
+      version: payload.version, texVersion: previous?.texVersion ?? -1, tex: previous?.tex ?? null,
+    };
+    if (!previous) state.order.push(id);
+    const ok = ensureLayer();
+    repaint();
+    return ok;
+  }
+  if (op === "remove") {
+    const ids = new Set(payload);
+    ids.forEach((id) => { deleteTexture(state.entries[id]); delete state.entries[id]; });
+    state.order = state.order.filter((id) => !ids.has(id));
+    repaint();
+    return true;
+  }
+  if (op === "mask") {
+    state.mask = { draw: payload.draw, bits: payload.bits, lowAlpha: payload.lowAlpha, version: (state.mask?.version ?? 0) + 1 };
+    repaint();
+    return true;
+  }
+  if (op === "hidden") {
+    if (payload.hidden) state.hidden[String(payload.sortID)] = true;
+    else delete state.hidden[String(payload.sortID)];
+    repaint();
+    return true;
+  }
+  if (op === "usageOpacity") {
+    state.usageOpacity = Number(payload) || 0;
+    repaint();
+    return true;
+  }
+  if (op === "ensure") return ensureLayer();
+  if (op === "status") {
+    return {
+      failed: state.failed, error: state.error, entries: state.order.length, layer: !!map["getLayer"](layerId),
+      layerIndex: (map["getLayersOrder"]?.() ?? []).indexOf(layerId), layerCount: (map["getLayersOrder"]?.() ?? []).length,
+      diag: state.diag ?? null,
+    };
+  }
+  return null;
+}
+
+/** Source IDs currently drawn by the GPU layer rather than by a canvas source. */
+const gpuOverlayIds = new Set();
+let gpuOverlayVersion = 0;
+
+/** Mount one overlay chunk (or cell) on the GPU layer. Same ID scheme and bmCanvas bookkeeping as
+ * addTemplateCanvas, so pruning, culling and the skip checks treat it alike.
+ * @param {number|string} sortID
+ * @param {string} tileName - "tileX,tileY,pixelX,pixelY"
+ * @param {number[]} templateSize - [width, height] in template pixels
+ * @param {ImageData|CanvasImageSource} source - the 1x pixels (one per template pixel)
+ * @returns {Promise<boolean>} false when the GPU layer could not be set up
+ */
+export async function addTemplateGpuCanvas(sortID, tileName, templateSize, source) {
+  const tileCoords = tileName.split(',').map(Number);
+  const [width, height] = templateSize;
+  const sourceID = `${"BM"}-overlay-${tileName}-${sortID}`;
+  const geoCoords1 = coordsTileCoordsToGeoCoords([tileCoords[0], tileCoords[1]], [tileCoords[2], tileCoords[3]], false);
+  const geoCoords2 = coordsTileCoordsToGeoCoords([tileCoords[0], tileCoords[1]], [tileCoords[2] + width, tileCoords[3] + height], false);
+  if (!bmCanvas.overlay) bmCanvas.overlay = {};
+  // Third element marks it for the style-change restore, which must not turn it into a canvas source.
+  bmCanvas.overlay[sourceID] = [geoCoords1, geoCoords2, 'gpu'];
+  gpuOverlayIds.add(sourceID);
+  await syncTemplateCanvasSource({ id: sourceID }, source);
+  return controlMapTiler(bmGpuOverlayPageOp, 'upsert', {
+    id: sourceID,
+    x: tileCoords[0] * 1000 + tileCoords[2],
+    y: tileCoords[1] * 1000 + tileCoords[3],
+    w: width,
+    h: height,
+    sortID: String(sortID),
+    version: ++gpuOverlayVersion,
+  }) !== false;
+}
+
+/** The mask the GPU layer draws each template pixel with.
+ * @param {{draw: number, bits: number[], lowAlpha: number}} mask - bits is draw*draw, row-major
+ */
+export function setGpuOverlayMask(mask) {
+  return controlMapTiler(bmGpuOverlayPageOp, 'mask', mask);
+}
+
+/** Sets up the GPU layer without drawing anything, to learn whether this map supports it.
+ * @returns {boolean|undefined} undefined while the map is not found yet (the call is deferred)
+ */
+export function ensureGpuOverlayLayer() {
+  try { return controlMapTiler(bmGpuOverlayPageOp, 'ensure', null); } catch (_) { return false; }
+}
+
+/** Whether the GPU layer is up, for diagnostics and fallback. */
+export function getGpuOverlayStatus() {
+  try { return controlMapTiler(bmGpuOverlayPageOp, 'status', null) ?? null; } catch (_) { return null; }
+}
+
+/** Drop IDs from the GPU layer (their canvases are removed by the caller). */
+function removeGpuOverlayIds(sourceIDs) {
+  const ids = sourceIDs.filter((id) => gpuOverlayIds.has(id));
+  if (!ids.length) return;
+  ids.forEach((id) => gpuOverlayIds.delete(id));
+  try { controlMapTiler(bmGpuOverlayPageOp, 'remove', ids); } catch (_) {}
+}

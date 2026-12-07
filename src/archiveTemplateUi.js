@@ -477,6 +477,18 @@ export const createArchiveTemplateUi = (deps = {}) => {
       progress.value = 0;
       progress.hidden = true;
 
+      // Unpainted pixels of the snapshot become #deface (the in-game Transparent colour), so the
+      // template asks for them to be erased instead of not caring about them.
+      const forceTransparentLabel = document.createElement('label');
+      forceTransparentLabel.className = 'bm-archive-option';
+      const forceTransparentInput = document.createElement('input');
+      forceTransparentInput.type = 'checkbox';
+      forceTransparentInput.checked = templateManager?.userSettings?.archiveForceTransparent === true;
+      const forceTransparentText = document.createElement('span');
+      forceTransparentText.textContent = tt('dialog.archive.forceTransparent', 'Force transparent (empty pixels must be erased)');
+      forceTransparentLabel.title = tt('dialog.archive.forceTransparentHint', 'Pixels that were transparent in the snapshot are added to the template as the Transparent color (#deface).');
+      forceTransparentLabel.append(forceTransparentInput, forceTransparentText);
+
       const actions = document.createElement('div');
       actions.className = 'bm-archive-actions';
       const createBtn = document.createElement('button');
@@ -512,7 +524,7 @@ export const createArchiveTemplateUi = (deps = {}) => {
       refreshBtn.setAttribute('aria-label', refreshBtn.title);
       footer.append(footerText, refreshBtn);
 
-      panel.append(header, dateRow, timeline, summary, status, progress, actions, footer);
+      panel.append(header, dateRow, timeline, summary, status, progress, forceTransparentLabel, actions, footer);
 
       /* ---- text ------------------------------------------------------------- */
 
@@ -613,6 +625,7 @@ export const createArchiveTemplateUi = (deps = {}) => {
         refreshBtn.disabled = busy || loadingVersions;
         createBtn.disabled = busy || dragging || !hasVersion || !supportsCreate;
         downloadBtn.disabled = createBtn.disabled;
+        forceTransparentInput.disabled = busy;
         frame.classList.toggle('bm-archive-frame-busy', busy);
       };
 
@@ -1091,6 +1104,21 @@ export const createArchiveTemplateUi = (deps = {}) => {
               );
             },
           });
+          if (forceTransparentInput.checked) {
+            // Every tile loaded (a missing one aborts the build), so a transparent pixel here
+            // really was unpainted at that moment.
+            const imageData = context.getImageData(0, 0, buildRect.width, buildRect.height);
+            const data = imageData.data;
+            for (let index = 0; index < data.length; index += 4) {
+              if (data[index + 3] < 128) {
+                data[index] = 0xde;
+                data[index + 1] = 0xfa;
+                data[index + 2] = 0xce;
+                data[index + 3] = 255;
+              }
+            }
+            context.putImageData(imageData, 0, 0);
+          }
           const blob = await resultCanvas.convertToBlob({ type: 'image/png' });
           const archiveNameDate = formatArchiveNameDate(selectedVersionDate, archiveVersion);
           const sourceTag = (archiveNameDate || archiveVersion).replace(/[^a-z0-9._-]+/gi, '_');
@@ -1244,6 +1272,11 @@ export const createArchiveTemplateUi = (deps = {}) => {
       timeline.addEventListener('change', () => selectVersionIndex(timeline.value));
       refreshBtn.addEventListener('click', () => {
         void loadVersions(true);
+      });
+      forceTransparentInput.addEventListener('change', () => {
+        if (!templateManager?.userSettings) return;
+        templateManager.userSettings.archiveForceTransparent = forceTransparentInput.checked;
+        void templateManager.storeUserSettings?.();
       });
       createBtn.addEventListener('click', () => {
         void createArchiveTemplate(false);

@@ -225,6 +225,10 @@ export function createTemplateSync({
         'order': meta?.['order'] ?? null,
         'to_top': meta?.['to_top'] ?? false,
         'highlighted': meta?.['highlighted'] ?? false,
+        'to_top_at': meta?.['to_top_at'] ?? null,
+        'highlighted_at': meta?.['highlighted_at'] ?? null,
+        // With coords present the import uses this entry as its meta instead of fetching it again.
+        'coords': meta?.['coords'] ?? null,
       };
     } catch (err) {
       logSync(`Failed to read meta for manual template "${templateName}" (${stream}).`, { level: 'warn', err });
@@ -864,14 +868,22 @@ export function createTemplateSync({
     const imageUpdatedAt = entryMeta?.['image_updated_at'] ?? null;
     const listOrder = normalizeRemoteOrder(entryMeta?.['order']);
 
+    // A stream-listing entry already carries every meta field read below (coords, timestamps,
+    // flags, order), so the separate meta request is only needed for entries without coords
+    // (templates added by name, whose entry is built from partial data). Each request costs the
+    // server a scan of every template dir, so dropping it halves that load per template.
+    const listingCoords = parseCoordsValue(entryMeta?.['coords']);
+    const needsMetaRequest = !listingCoords;
+    logSync(`Fetching template ${needsMetaRequest ? 'meta and image' : 'image'} for "${trimmedName}" from stream "${normalizedStream}"...`, { statusHandler });
     // Meta and image are independent — the image URL only needs the name and stream — so fire
     // both and let them overlap instead of paying two serial round trips per template.
-    logSync(`Fetching template meta and image for "${trimmedName}" from stream "${normalizedStream}"...`, { statusHandler });
-    const metaRequest = gmRequestWithTimeout(
-      getTemplateMetaUrl(trimmedName, normalizedStream),
-      "json",
-      `Template meta "${trimmedName}" (${normalizedStream})`
-    );
+    const metaRequest = needsMetaRequest
+      ? gmRequestWithTimeout(
+        getTemplateMetaUrl(trimmedName, normalizedStream),
+        "json",
+        `Template meta "${trimmedName}" (${normalizedStream})`
+      )
+      : null;
     const imageRequest = gmRequestWithTimeout(
       getTemplateImageUrl(trimmedName, normalizedStream),
       "blob",
@@ -881,9 +893,12 @@ export function createTemplateSync({
     // image request would surface as an unhandled rejection.
     imageRequest.catch(() => {});
 
-    const metaResponse = await metaRequest;
-    assertResponseOk(metaResponse, `Template meta "${trimmedName}" (${normalizedStream})`);
-    const meta = getResponseData(metaResponse, `Template meta "${trimmedName}" (${normalizedStream})`) ?? {};
+    let meta = entryMeta;
+    if (metaRequest) {
+      const metaResponse = await metaRequest;
+      assertResponseOk(metaResponse, `Template meta "${trimmedName}" (${normalizedStream})`);
+      meta = getResponseData(metaResponse, `Template meta "${trimmedName}" (${normalizedStream})`) ?? {};
+    }
     const coords = Array.isArray(meta?.['coords']) ? meta['coords'].map(Number) : null;
     if (!coords || coords.length !== 4 || coords.some((n) => !Number.isFinite(n))) {
       throw new Error(`Skipped "${trimmedName}": invalid coords.`);
@@ -920,6 +935,171 @@ export function createTemplateSync({
     };
   };
 
+  /** Local copies matching a remote entry, and whether the newest of them is already current.
+   * Shared by the import itself and by the prefetcher, so both agree on what needs downloading.
+   */
+  const getLocalSyncState = (trimmedName, normalizedStream, entryMeta) => {
+    const updatedAt = entryMeta?.['updated_at'] ?? null;
+    const imageUpdatedAt = entryMeta?.['image_updated_at'] ?? null;
+    const matchingTemplates = (templateManager.templatesArray ?? []).filter(t => {
+      if (!t) return false;
+      const sameName = t.displayName === trimmedName || t.remoteName === trimmedName;
+      if (!sameName) return false;
+      const store = t.storageKey
+        ? templateManager.templatesJSON?.templates?.[t.storageKey]
+        : null;
+      const isRemote = t.isRemote === true || store?.remote === true;
+      if (!isRemote) return sameName;
+      return getRemoteTemplateStream(t, store) === normalizedStream;
+    });
+    const matchingRemoteTemplates = matchingTemplates.filter(t => {
+      const store = t.storageKey
+        ? templateManager.templatesJSON?.templates?.[t.storageKey]
+        : null;
+      if (!(t.isRemote === true || store?.remote === true)) return false;
+      return getRemoteTemplateStream(t, store) === normalizedStream;
+    });
+    const preferredTemplate =
+      matchingRemoteTemplates.find(t => t.enabled) ??
+      matchingRemoteTemplates[0] ??
+      matchingTemplates[0];
+    const existingStore = preferredTemplate?.storageKey
+      ? templateManager.templatesJSON?.templates?.[preferredTemplate.storageKey]
+      : null;
+    const existingUpdatedAt =
+      existingStore?.remoteUpdatedAt ??
+      preferredTemplate?.remoteUpdatedAt ??
+      null;
+    const existingImageUpdatedAt =
+      existingStore?.remoteImageUpdatedAt ??
+      preferredTemplate?.remoteImageUpdatedAt ??
+      existingUpdatedAt ??
+      null;
+    const flagsAppliedAt =
+      existingStore?.remoteFlagsAppliedAt ??
+      preferredTemplate?.remoteFlagsAppliedAt ??
+      null;
+    const normalizedExistingUpdatedAt = normalizeUpdatedAt(existingUpdatedAt);
+    const normalizedUpdatedAt = normalizeUpdatedAt(updatedAt);
+    const normalizedExistingImageUpdatedAt = normalizeUpdatedAt(existingImageUpdatedAt);
+    const normalizedImageUpdatedAt = normalizeUpdatedAt(imageUpdatedAt ?? updatedAt);
+    const normalizedFlagsAppliedAt = normalizeUpdatedAt(flagsAppliedAt);
+    const imageChanged = !!normalizedImageUpdatedAt && normalizedImageUpdatedAt !== normalizedExistingImageUpdatedAt;
+    const updatedChanged = !!normalizedUpdatedAt && normalizedUpdatedAt !== normalizedExistingUpdatedAt;
+    const flagsOnlyAlreadyApplied = updatedChanged
+      && !!normalizedFlagsAppliedAt
+      && normalizedUpdatedAt === normalizedFlagsAppliedAt;
+    const existingOtherCount = Number(
+      preferredTemplate?.colorPalette?.other?.count
+      ?? existingStore?.palette?.other?.count
+      ?? 0
+    );
+    // Old remote templates may contain non-palette "other" colors due browser decode variance.
+    // Rebuild once even without remote image timestamp changes to normalize them.
+    const needsPaletteRebuild = existingOtherCount > 0;
+    return {
+      matchingTemplates,
+      matchingRemoteTemplates,
+      preferredTemplate,
+      upToDate: !imageChanged && (!updatedChanged || flagsOnlyAlreadyApplied) && !needsPaletteRebuild,
+    };
+  };
+
+  /** Downloads started ahead of the sequential import loop, keyed `stream:name`.
+   * Template creation (palette conversion, chunking) has to stay sequential, but the network part
+   * doesn't: while one template is being built, the next ones' images are already in flight.
+   */
+  const prefetchedPayloads = new Map();
+  const PREFETCH_CONCURRENCY = 4;
+  // Downloaded-but-unbuilt payloads held at once, so a first sync of a large stream doesn't pull
+  // every image into memory before the slow build loop catches up.
+  const PREFETCH_MAX_AHEAD = 8;
+  let prefetchTakeListeners = [];
+  const takePrefetchedPayload = (stream, templateName) => {
+    const key = `${stream}:${templateName}`;
+    const pending = prefetchedPayloads.get(key);
+    if (!pending) return null;
+    prefetchedPayloads.delete(key);
+    const listeners = prefetchTakeListeners;
+    prefetchTakeListeners = [];
+    listeners.forEach((notify) => notify());
+    return pending;
+  };
+  const waitForPrefetchTake = () => new Promise((resolve) => { prefetchTakeListeners.push(resolve); });
+  /** Starts downloading every entry that the import loop will need, at most
+   * PREFETCH_CONCURRENCY at a time. Entries already current locally are skipped, so a routine
+   * sync with nothing new costs no image requests. A failed prefetch is retried by the import
+   * itself, which reports the error.
+   */
+  const prefetchTemplatePayloads = (entries) => {
+    const queue = [];
+    for (const { templateName, entryMeta, remoteStream } of entries) {
+      const trimmedName = String(templateName ?? '').trim();
+      if (!trimmedName || entryMeta?.['deleted'] === true) continue;
+      const normalizedStream = normalizeRemoteStream(entryMeta?.['stream'] ?? remoteStream);
+      const key = `${normalizedStream}:${trimmedName}`;
+      if (prefetchedPayloads.has(key)) continue;
+      if (getLocalSyncState(trimmedName, normalizedStream, entryMeta).upToDate) continue;
+      queue.push({ key, trimmedName, normalizedStream, entryMeta });
+    }
+    if (queue.length === 0) return () => {};
+    let cancelled = false;
+    let next = 0;
+    // Each queued entry gets a promise right away so the import loop can await one that hasn't
+    // started yet; the workers below resolve them in order as slots free up.
+    const deferred = queue.map((item) => {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+      promise.catch(() => {});
+      prefetchedPayloads.set(item.key, promise);
+      return { item, promise, resolve, reject };
+    });
+    // Counts this batch's payloads that are fetched (or fetching) and not yet taken by the loop.
+    const countAhead = () => deferred
+      .slice(0, next)
+      .filter(({ item, promise }) => prefetchedPayloads.get(item.key) === promise)
+      .length;
+    const worker = async () => {
+      while (!cancelled && next < deferred.length) {
+        if (countAhead() >= PREFETCH_MAX_AHEAD) {
+          await waitForPrefetchTake();
+          continue;
+        }
+        const { item, resolve, reject } = deferred[next++];
+        try {
+          resolve(await readTemplatePayloadFromStream({
+            templateName: item.trimmedName,
+            remoteStream: item.normalizedStream,
+            entryMeta: item.entryMeta,
+            statusHandler: null,
+          }));
+        } catch (err) {
+          reject(err);
+        }
+      }
+    };
+    for (let i = 0; i < Math.min(PREFETCH_CONCURRENCY, deferred.length); i++) {
+      worker();
+    }
+    // Drops whatever the import loop didn't consume (an early failure, or entries it decided to
+    // skip after all), so stale payloads never leak into a later sync.
+    return () => {
+      cancelled = true;
+      // Wake workers parked on the look-ahead limit so they see `cancelled` and exit.
+      const listeners = prefetchTakeListeners;
+      prefetchTakeListeners = [];
+      listeners.forEach((notify) => notify());
+      for (const { item, promise, reject } of deferred) {
+        if (prefetchedPayloads.get(item.key) === promise) {
+          prefetchedPayloads.delete(item.key);
+        }
+        // Settles any never-started entry; a no-op for those already settled.
+        reject(new Error('Prefetch cancelled.'));
+      }
+    };
+  };
+
   const runSyncTemplateByName = async ({
     templateName,
     entryMeta = null,
@@ -946,31 +1126,12 @@ export function createTemplateSync({
     }
     try {
       const normalizedStream = normalizeRemoteStream(entryMeta?.['stream'] ?? remoteStream);
-      const updatedAt = entryMeta?.['updated_at'] ?? null;
-      const imageUpdatedAt = entryMeta?.['image_updated_at'] ?? null;
-      const listOrder = normalizeRemoteOrder(entryMeta?.['order']);
-      const matchingTemplates = (templateManager.templatesArray ?? []).filter(t => {
-        if (!t) return false;
-        const sameName = t.displayName === trimmedName || t.remoteName === trimmedName;
-        if (!sameName) return false;
-        const store = t.storageKey
-          ? templateManager.templatesJSON?.templates?.[t.storageKey]
-          : null;
-        const isRemote = t.isRemote === true || store?.remote === true;
-        if (!isRemote) return sameName;
-        return getRemoteTemplateStream(t, store) === normalizedStream;
-      });
-      const matchingRemoteTemplates = matchingTemplates.filter(t => {
-        const store = t.storageKey
-          ? templateManager.templatesJSON?.templates?.[t.storageKey]
-          : null;
-        if (!(t.isRemote === true || store?.remote === true)) return false;
-        return getRemoteTemplateStream(t, store) === normalizedStream;
-      });
-      const preferredTemplate =
-        matchingRemoteTemplates.find(t => t.enabled) ??
-        matchingRemoteTemplates[0] ??
-        matchingTemplates[0];
+      const {
+        matchingTemplates,
+        matchingRemoteTemplates,
+        preferredTemplate,
+        upToDate,
+      } = getLocalSyncState(trimmedName, normalizedStream, entryMeta);
       const existingStore = preferredTemplate?.storageKey
         ? templateManager.templatesJSON?.templates?.[preferredTemplate.storageKey]
         : null;
@@ -979,46 +1140,21 @@ export function createTemplateSync({
       const existingEnabled = matchingRemoteTemplates.length
         ? matchingRemoteTemplates.some(t => t.enabled || t.autoDisabled === true)
         : ((preferredTemplate ? (preferredTemplate.enabled || preferredTemplate.autoDisabled === true) : undefined) ?? existingStore?.enabled ?? defaultEnabled);
-      const existingUpdatedAt =
-        existingStore?.remoteUpdatedAt ??
-        preferredTemplate?.remoteUpdatedAt ??
-        null;
-      const existingImageUpdatedAt =
-        existingStore?.remoteImageUpdatedAt ??
-        preferredTemplate?.remoteImageUpdatedAt ??
-        existingUpdatedAt ??
-        null;
-      const flagsAppliedAt =
-        existingStore?.remoteFlagsAppliedAt ??
-        preferredTemplate?.remoteFlagsAppliedAt ??
-        null;
-      const normalizedExistingUpdatedAt = normalizeUpdatedAt(existingUpdatedAt);
-      const normalizedUpdatedAt = normalizeUpdatedAt(updatedAt);
-      const normalizedExistingImageUpdatedAt = normalizeUpdatedAt(existingImageUpdatedAt);
-      const normalizedImageUpdatedAt = normalizeUpdatedAt(imageUpdatedAt ?? updatedAt);
-      const normalizedFlagsAppliedAt = normalizeUpdatedAt(flagsAppliedAt);
-      const imageChanged = !!normalizedImageUpdatedAt && normalizedImageUpdatedAt !== normalizedExistingImageUpdatedAt;
-      const updatedChanged = !!normalizedUpdatedAt && normalizedUpdatedAt !== normalizedExistingUpdatedAt;
-      const flagsOnlyAlreadyApplied = updatedChanged
-        && !!normalizedFlagsAppliedAt
-        && normalizedUpdatedAt === normalizedFlagsAppliedAt;
-      const existingOtherCount = Number(
-        preferredTemplate?.colorPalette?.other?.count
-        ?? existingStore?.palette?.other?.count
-        ?? 0
-      );
-      // Old remote templates may contain non-palette "other" colors due browser decode variance.
-      // Rebuild once even without remote image timestamp changes to normalize them.
-      const needsPaletteRebuild = existingOtherCount > 0;
-      if (!force && !imageChanged && (!updatedChanged || flagsOnlyAlreadyApplied) && !needsPaletteRebuild) {
+      if (!force && upToDate) {
+        // Release a payload prefetched for it anyway, or it holds a look-ahead slot forever.
+        takePrefetchedPayload(normalizedStream, trimmedName);
         return null;
       }
-      const payload = await readTemplatePayloadFromStream({
+      const fetchPayload = () => readTemplatePayloadFromStream({
         templateName: trimmedName,
         remoteStream: normalizedStream,
         entryMeta,
         statusHandler,
       });
+      // A prefetch that failed (or was cancelled) falls back to a fresh fetch, which reports
+      // its own error.
+      const prefetched = takePrefetchedPayload(normalizedStream, trimmedName);
+      const payload = await (prefetched ? prefetched.catch(fetchPayload) : fetchPayload());
       const created = await templateManager.createTemplate(
         payload.file,
         trimmedName,
@@ -1395,24 +1531,58 @@ export function createTemplateSync({
         }))
       );
       const listedKeys = new Set();
-      for (const { stream, templateItems } of streamListings) {
-        if (!Array.isArray(templateItems) || templateItems.length === 0) {
-          continue;
+      const cancelPrefetches = [];
+      try {
+        for (const { stream, templateItems } of streamListings) {
+          if (!Array.isArray(templateItems) || templateItems.length === 0) {
+            continue;
+          }
+          hasServerTemplates = true;
+          await adoptLegacyLocalTemplates(templateItems, stream);
+          const parsedEntries = templateItems.map((entry) => parseTemplateEntry(entry, stream));
+          // Downloads for this stream run ahead while the loop below builds templates one by one.
+          cancelPrefetches.push(prefetchTemplatePayloads(parsedEntries));
+          for (const { entryMeta, templateName, remoteStream } of parsedEntries) {
+            if (!templateName) { continue; }
+            listedKeys.add(`${remoteStream}:${templateName}`);
+            if (entryMeta?.['deleted'] === true) { continue; }
+            const created = await syncTemplateByName({
+              templateName,
+              entryMeta,
+              remoteStream,
+              onStatus: statusHandler,
+              defaultEnabled: false,
+              remoteManual: false,
+              force: false,
+              refreshUi: false,
+            });
+            if (created) {
+              importedCount += 1;
+            }
+          }
         }
-        hasServerTemplates = true;
-        await adoptLegacyLocalTemplates(templateItems, stream);
-        for (const entry of templateItems) {
-          const { entryMeta, templateName, remoteStream } = parseTemplateEntry(entry, stream);
-          if (!templateName) { continue; }
-          listedKeys.add(`${remoteStream}:${templateName}`);
-          if (entryMeta?.['deleted'] === true) { continue; }
+        // Templates added by name may not appear in any listing, so refresh them from their meta.
+        // Their metas are independent reads, so fetch them together.
+        const manualEntries = (await Promise.all(
+          collectUnlistedManualTemplates(listedKeys).map(async (manual) => ({
+            manual,
+            entryMeta: await fetchManualTemplateEntry(manual),
+          }))
+        )).filter(({ entryMeta }) => !!entryMeta);
+        cancelPrefetches.push(prefetchTemplatePayloads(manualEntries.map(({ manual, entryMeta }) => ({
+          templateName: manual.templateName,
+          entryMeta,
+          remoteStream: manual.stream,
+        }))));
+        for (const { manual, entryMeta } of manualEntries) {
+          hasServerTemplates = true;
           const created = await syncTemplateByName({
-            templateName,
+            templateName: manual.templateName,
             entryMeta,
-            remoteStream,
+            remoteStream: manual.stream,
             onStatus: statusHandler,
             defaultEnabled: false,
-            remoteManual: false,
+            remoteManual: true,
             force: false,
             refreshUi: false,
           });
@@ -1420,25 +1590,8 @@ export function createTemplateSync({
             importedCount += 1;
           }
         }
-      }
-      // Templates added by name may not appear in any listing, so refresh them from their meta.
-      for (const manual of collectUnlistedManualTemplates(listedKeys)) {
-        const entryMeta = await fetchManualTemplateEntry(manual);
-        if (!entryMeta) { continue; }
-        hasServerTemplates = true;
-        const created = await syncTemplateByName({
-          templateName: manual.templateName,
-          entryMeta,
-          remoteStream: manual.stream,
-          onStatus: statusHandler,
-          defaultEnabled: false,
-          remoteManual: true,
-          force: false,
-          refreshUi: false,
-        });
-        if (created) {
-          importedCount += 1;
-        }
+      } finally {
+        cancelPrefetches.forEach((cancel) => cancel());
       }
       if (!hasServerTemplates) {
         if (typeof statusHandler === 'function') statusHandler('No server templates found.');

@@ -361,6 +361,8 @@ export const renderSampleDataToImage = ({
   defaceRender = 'color',
   enforceTransparentAsDeface = false,
   transparentEraseColor = null,
+  alphaScale = 1,
+  crossedDefaceMarker = false,
 }) => {
   if (!sampleData || !imageData?.data || !Number.isFinite(resultWidth) || !Number.isFinite(drawSize)) {
     return imageData;
@@ -428,6 +430,9 @@ export const renderSampleDataToImage = ({
   const clearSkipped = enforceTransparentAsDeface;
 
   const colorFilter = displayedColorSet instanceof Set ? getDisplayedColorFilter(displayedColorSet) : null;
+  // Below 1 for the zoomed-out low-res raster: one solid pixel stands in for a whole sparse cross,
+  // so it is faded to roughly the cross's coverage instead of hiding the canvas underneath.
+  const safeAlphaScale = Number.isFinite(alphaScale) ? Math.min(1, Math.max(0, alphaScale)) : 1;
   let lastFilterPacked = -1;
   let lastFilterAllowed = true;
 
@@ -456,6 +461,16 @@ export const renderSampleDataToImage = ({
       for (let offsetY = 0; offsetY < safeDrawSize; offsetY++) {
         const rowOffset = baseOffset + offsetY * safeResultWidth;
         pixelData32.fill(0, rowOffset, rowOffset + safeDrawSize);
+      }
+      continue;
+    }
+    if (isDeface && defaceRender === 'crossed' && crossedDefaceMarker) {
+      // For the GPU overlay's 1x texture: alpha 1 tells its shader to draw the crossed mark
+      // itself, at whatever size the pixel has on screen.
+      const marker = packRgbaUint32(0, 0, 0, 1);
+      for (let offsetY = 0; offsetY < safeDrawSize; offsetY++) {
+        const rowOffset = baseOffset + offsetY * safeResultWidth;
+        pixelData32.fill(marker, rowOffset, rowOffset + safeDrawSize);
       }
       continue;
     }
@@ -492,7 +507,10 @@ export const renderSampleDataToImage = ({
       if (!clearSkipped) continue;
       packedColor = 0;
     } else {
-      packedColor = packRgbaUint32(red, green, blue, alpha);
+      packedColor = packRgbaUint32(
+        red, green, blue,
+        safeAlphaScale === 1 ? alpha : Math.round(alpha * safeAlphaScale)
+      );
     }
 
     if (offsets) {
@@ -514,6 +532,48 @@ export const renderSampleDataToImage = ({
   }
 
   return imageData;
+};
+
+/** The samples of a chunk that fall inside a sub-rectangle, re-based to its top-left corner.
+ * Used to render one part of a chunk as its own canvas (large chunks are split so no canvas
+ * exceeds GPU texture limits, and only the parts near the viewport are drawn at full size).
+ * @param {object} sampleData - Decoded chunk samples.
+ * @param {{x: number, y: number, w: number, h: number}} rect - In chunk pixels.
+ * @returns {object} Sample data of size rect.w x rect.h.
+ */
+export const extractSubSampleData = (sampleData, rect) => {
+  const x0 = rect.x | 0;
+  const y0 = rect.y | 0;
+  const width = Math.max(0, rect.w | 0);
+  const height = Math.max(0, rect.h | 0);
+  const total = sampleData?.count | 0;
+  if (x0 === 0 && y0 === 0 && width >= (sampleData?.width | 0) && height >= (sampleData?.height | 0)) {
+    return { ...sampleData, width, height };
+  }
+  const x1 = x0 + width;
+  const y1 = y0 + height;
+  let count = 0;
+  for (let i = 0; i < total; i++) {
+    const x = sampleData.x[i];
+    const y = sampleData.y[i];
+    if (x >= x0 && x < x1 && y >= y0 && y < y1) count++;
+  }
+  const out = createChunkSampleData(width, height, count, false);
+  let w = 0;
+  for (let i = 0; i < total && w < count; i++) {
+    const x = sampleData.x[i];
+    const y = sampleData.y[i];
+    if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
+    out.x[w] = x - x0;
+    out.y[w] = y - y0;
+    out.r[w] = sampleData.r[i];
+    out.g[w] = sampleData.g[i];
+    out.b[w] = sampleData.b[i];
+    out.a[w] = sampleData.a[i];
+    out.flags[w] = sampleData.flags[i];
+    w++;
+  }
+  return out;
 };
 
 export const createChunkSampleData = (width, height, count, native = true) => ({

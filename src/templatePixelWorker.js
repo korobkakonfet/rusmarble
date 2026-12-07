@@ -3,6 +3,7 @@ import {
   collectTemplateProgressFromSamples,
   decodeChunkSampleBuffer,
   encodeChunkSampleBytes,
+  extractSubSampleData,
   finalizePaletteStatsAccumulator,
   renderSampleDataToImage,
   findNearestUnpaintedSamplePixel,
@@ -58,6 +59,8 @@ const renderChunkPixels = ({
   defaceRender,
   enforceTransparentAsDeface,
   transparentEraseColor,
+  alphaScale = 1,
+  crossedDefaceMarker = false,
 }) => {
   const pixels = new Uint8ClampedArray(resultWidth * resultHeight * 4);
   renderSampleDataToImage({
@@ -69,8 +72,10 @@ const renderChunkPixels = ({
     maskRowSpans: toUint16RowSpans(maskRowSpans),
     displayedColorSet: cloneDisplayedColorSet(displayedColors),
     defaceRender,
-      enforceTransparentAsDeface,
+    enforceTransparentAsDeface,
     transparentEraseColor,
+    alphaScale,
+    crossedDefaceMarker,
   });
   return pixels;
 };
@@ -308,6 +313,7 @@ const handlers = {
       defaceRender: payload.defaceRender ?? 'color',
       enforceTransparentAsDeface: payload.enforceTransparentAsDeface === true,
       transparentEraseColor: payload.transparentEraseColor ?? null,
+      alphaScale: payload.alphaScale ?? 1,
     };
     const results = (payload.chunks ?? []).map((chunk) => {
       const sampleData = decodeChunkSampleBuffer(chunk.sampleData);
@@ -318,6 +324,38 @@ const handlers = {
         ...shared,
       });
       return { tileKey: chunk.tileKey, resultWidth: chunk.resultWidth, resultHeight: chunk.resultHeight, pixels };
+    });
+    return { results };
+  },
+
+  // Renders parts of one chunk, each as its own raster. A large chunk is split into cells so no
+  // canvas exceeds GPU texture limits, and the cells can differ in draw size: full size near the
+  // viewport, 1x elsewhere. The chunk's samples are decoded once for all of its cells.
+  // payload.masks: { [drawSize]: { maskPoints, maskRowSpans, alphaScale } }
+  // payload.rects: [{ unitKey, x, y, w, h, drawSize }] in chunk pixels.
+  renderOverlaySubTiles(payload) {
+    const sampleData = decodeChunkSampleBuffer(payload.sampleData);
+    const masks = payload.masks ?? {};
+    const results = (payload.rects ?? []).map((rect) => {
+      const drawSize = rect.drawSize | 0 || 1;
+      const mask = masks[drawSize] ?? {};
+      const resultWidth = (rect.w | 0) * drawSize;
+      const resultHeight = (rect.h | 0) * drawSize;
+      const pixels = renderChunkPixels({
+        sampleData: extractSubSampleData(sampleData, rect),
+        resultWidth,
+        resultHeight,
+        drawSize,
+        maskPoints: mask.maskPoints,
+        maskRowSpans: mask.maskRowSpans,
+        alphaScale: mask.alphaScale ?? 1,
+        crossedDefaceMarker: mask.crossedDefaceMarker === true,
+        displayedColors: payload.displayedColors,
+        defaceRender: payload.defaceRender ?? 'color',
+        enforceTransparentAsDeface: payload.enforceTransparentAsDeface === true,
+        transparentEraseColor: payload.transparentEraseColor ?? null,
+      });
+      return { unitKey: rect.unitKey, resultWidth, resultHeight, pixels };
     });
     return { results };
   },
@@ -340,6 +378,7 @@ const handlers = {
       defaceRender: payload.defaceRender ?? 'color',
       enforceTransparentAsDeface: payload.enforceTransparentAsDeface === true,
       transparentEraseColor: payload.transparentEraseColor ?? null,
+      alphaScale: payload.alphaScale ?? 1,
     };
     const canvas = new OffscreenCanvas(canvasWidth, canvasHeight);
     const ctx = canvas.getContext('2d');

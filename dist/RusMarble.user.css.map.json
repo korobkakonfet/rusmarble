@@ -450,5 +450,7 @@
   "bm-archive-panel": "bm-7v",
   "bm-archive-move-area": "bm-7z",
   "bm-button-colors-only-unlocked-paid": "bm-7e",
-  "bm-button-colors-only-paid": "bm-7f"
+  "bm-button-colors-only-paid": "bm-7f",
+  "bm-archive-option": "bm-7y",
+  "bm-gpu-overlay-enabled": "bm-7A"
 }

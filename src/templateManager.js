@@ -2,7 +2,7 @@
 import { getTemplateMaskPoints } from './templateMaskPoints.js';
 import { profiler } from './profiler.js';
 import { numberToEncoded, cleanUpCanvas, rgbToMeta, sortByOptions, testCanvasSize, getCurrentColor, sleep, createBitmapPreservingPixels, consoleLog, consoleWarn, uint8ToBase64, base64ToUint8, TEMPLATE_BUFFER_GZIP_PREFIX, canCompressTemplateBuffers, compressTemplateBufferPayload, setDebugLoggingEnabled as setGlobalDebugLoggingEnabled } from "./utils";
-import { themeList, addTemplateCanvas, addTemplateFullCanvas, removeLayer, removeTemplateCanvasSources, forceRefreshTiles, coordsGeoCoordsToTileCoords, getMapBounds, doAfterMapFound, isMapTilerLoaded, bmCanvas, getMountedTemplateCanvasSourceIDs, setUsageLayersOpacity } from './utilsMaptiler.js';
+import { themeList, addTemplateCanvas, addTemplateFullCanvas, removeLayer, removeTemplateCanvasSources, addTemplateGpuCanvas, setGpuOverlayMask, getGpuOverlayStatus, ensureGpuOverlayLayer, forceRefreshTiles, coordsGeoCoordsToTileCoords, getMapBounds, getPixelPerWplacePixel, getMaxGpuTextureSize, doAfterMapFound, isMapTilerLoaded, bmCanvas, getMountedTemplateCanvasSourceIDs, setUsageLayersOpacity } from './utilsMaptiler.js';
 import {
   buildMaskRowSpans,
   cloneMaskRowSpans,
@@ -15,6 +15,7 @@ import {
   decodeChunkSampleBuffer,
   readChunkSampleHeader,
   renderSampleDataToImage,
+  extractSubSampleData,
   TEMPLATE_CHUNK_SAMPLE_FLAG_DEFACE,
   TEMPLATE_DEFACE_COLOR_KEY,
   isDefaceRgb,
@@ -29,6 +30,23 @@ const DEFAULT_TEMPLATE_EXAMPLE_LIMIT = 32;
 const SMART_TEMPLATE_EXAMPLE_LIMIT = Infinity;
 const TEMPLATE_OTHER_COLOR_KEY = 'other';
 const OVERLAY_RASTER_CACHE_MAX = 256;
+/** Byte budget for cached overlay rasters (see setOverlayRasterCacheEntry). */
+const OVERLAY_RASTER_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+/** Largest side of one overlay canvas. A chunk drawn bigger than this is split into cells, so no
+ * canvas exceeds what weaker GPUs accept as a texture (4096 on many phones) and only the cells
+ * near the viewport are drawn at full size. */
+const OVERLAY_MAX_CANVAS_PX = 2048;
+/** Smallest on-screen size, in device pixels, of one sub-pixel of a cross before the overlay
+ * drops to the 1x raster. Below it the full-size raster is minified so far that the crosses are
+ * lost anyway. There is deliberately no in-between size: at 3 the cross mask fills the whole cell,
+ * so neighbouring pixels join into a solid lattice instead of separate crosses. */
+const OVERLAY_LOD_MIN_SUBPIXEL_PX = 0.5;
+/** Viewport padding, as a share of its size, inside which cells are drawn at full size. */
+const OVERLAY_HIRES_PAD_RATIO = 0.5;
+const OVERLAY_HIRES_MIN_PAD_PX = 64;
+/** Floor for the low-res raster's fade, so sparse masks (dot: 1/9) stay visible zoomed out. */
+const OVERLAY_LOWRES_MIN_ALPHA = 0.35;
+
 const DEFAULT_TRANSPARENT_ERASE_COLOR = '#ff0000';
 /** Max characters per stored buffer slice. GM.setValue rides Chrome's extension messaging
  * channel, which rejects anything over 64MiB; base64 is single-byte so characters ~= bytes.
@@ -339,6 +357,10 @@ export default class TemplateManager {
     // Bumped whenever any tile PNG arrives. Templates with erase pixels are rendered against live
     // canvas state, so this is the only thing that can tell their cached render apart.
     this._tileBlobEpoch = 0;
+    // Per-tile counterpart of the epoch, "0000,0000" -> n, bumped only when that tile's content
+    // actually changed. Erase-pixel rasters are cached under it, so a chunk is re-rendered when
+    // its own tile changes instead of on every pass.
+    this._liveTileVersions = new Map();
   }
 
   /** Retrieves the pixel art canvas.
@@ -1621,7 +1643,15 @@ export default class TemplateManager {
       this.pruneOverlayToVisiblePrefixes(sortID, visiblePrefixes);
       return this.createOverlayOnMap(sortID, { tilePrefixes: visiblePrefixes, immediate: true, skipExisting });
     }
-    if (!isMapTilerLoaded()) {
+    if (isMapTilerLoaded()) {
+      // Zoomed out too far to list the visible tiles. What is mounted was drawn for the previous
+      // zoom; if that was another level of detail (full-size crosses), redraw it at this one --
+      // mounted parts already right are skipped.
+      const lodKey = this._getOverlayLodKey(this._getOverlayLodContext().devicePxPerPixel);
+      if (this._lastOverlayLodKey && lodKey !== this._lastOverlayLodKey) {
+        return this.createOverlayOnMap(sortID, { immediate: true, skipExisting: true });
+      }
+    } else {
       doAfterMapFound(() => {
         try {
           this.createOverlayOnMapVisibleOnly(sortID);
@@ -1783,9 +1813,73 @@ export default class TemplateManager {
 
     const displayMode = this.getTemplateDisplayMode();
     const drawMultResult = this.getTemplateDrawSize(displayMode);
-    const maskPoints = this.getTemplateMaskPoints(displayMode, drawMultResult, templates[0] ?? null);
-    const maskRowSpans = buildMaskRowSpans(maskPoints, drawMultResult);
     const displayedColorsHash = this.getOverlayDisplayedColorsHash(displayedColors);
+
+    // Zoom level of detail and the padded viewport, read once so every template in this pass
+    // agrees on them. Recorded so a zoom that changes the level can be told apart from a pan.
+    const lodContext = this._getOverlayLodContext();
+    const lodKey = this._getOverlayLodKey(lodContext.devicePxPerPixel);
+    this._lastOverlayLodKey = lodKey;
+    // GPU mode: every chunk is one 1x texture and the map's shader draws the mask at whatever size
+    // the pixels have on screen, so there are no draw sizes, cells or zoom levels to manage here.
+    let gpuMode = this.isGpuOverlayEnabled();
+    if (gpuMode && this._gpuOverlayVerified !== true) {
+      // On by default, so check support before the first pass instead of rendering it in GPU mode
+      // and redoing it in canvas mode after the layer turns out not to work.
+      const supported = ensureGpuOverlayLayer();
+      if (supported === false) {
+        this._gpuOverlayFailed = true;
+        noteOverlayIssue('GPU overlay unavailable, using canvas overlay', getGpuOverlayStatus()?.error ?? 'unknown');
+        gpuMode = false;
+      } else if (supported === true) {
+        this._gpuOverlayVerified = true;
+      }
+    }
+    if (gpuMode) this._pushGpuOverlayMask(displayMode, drawMultResult);
+    /** The GPU texture: one opaque pixel per template pixel, erase pixels marked for the shader. */
+    const gpuMask = gpuMode ? {
+      maskPoints: [[0, 0]], maskRowSpans: buildMaskRowSpans([[0, 0]], 1), alphaScale: 1, crossedDefaceMarker: true,
+    } : null;
+    // Cache keys of GPU textures: independent of the display mode (the shader applies it), and kept
+    // apart from the canvas mode's faded 1x rasters.
+    const rasterModeKey = gpuMode ? 'gpu' : displayMode;
+    // Read as `bmOverlayLodDiag` in the console (console.log is silenced on wplace): what the last
+    // render believed about zoom and viewport, and how each template ended up mounted.
+    const lodDiag = (globalThis.bmOverlayLodDiag = {
+      at: new Date().toISOString(),
+      devicePxPerPixel: lodContext.devicePxPerPixel,
+      viewport: lodContext.viewport,
+      lodKey,
+      gpuMode,
+      templates: {},
+    });
+    this._overlayChunkMounts ??= new Map(); // `${sortID}|${chunkKey}` -> { sig, sourceIDs }
+    this._overlayUnitMountSpec ??= new Map(); // sourceID -> raster cache key it was mounted from
+    this._overlayFullMountDraw ??= new Map(); // sortID -> draw size of its merged canvas
+    const maskByDraw = new Map();
+    /** Mask, row spans and alpha for one draw size. Size 1 is the zoomed-out raster: one solid
+     * pixel per template pixel, faded to the coverage of the template's full-size mask so it
+     * reads like the crosses averaged out rather than solid paint over the canvas. */
+    const getMaskForDraw = (draw, baseDraw) => {
+      const key = draw === 1 ? `1:${baseDraw}` : String(draw);
+      let entry = maskByDraw.get(key);
+      if (!entry) {
+        let points;
+        let alphaScale = 1;
+        if (draw === 1) {
+          points = [[0, 0]];
+          if (displayMode !== 'fill' && baseDraw > 1) {
+            const coverage = this.getTemplateMaskPoints(displayMode, baseDraw, null).length / (baseDraw * baseDraw);
+            alphaScale = Math.min(1, Math.max(OVERLAY_LOWRES_MIN_ALPHA, coverage));
+          }
+        } else {
+          points = this.getTemplateMaskPoints(displayMode, draw, null);
+        }
+        entry = { maskPoints: points, maskRowSpans: buildMaskRowSpans(points, draw), alphaScale };
+        maskByDraw.set(key, entry);
+      }
+      return entry;
+    };
 
     if (allColorsDisabled) {
       for (const template of templates) {
@@ -1797,15 +1891,27 @@ export default class TemplateManager {
     /** Phase 1+2 for a single template: gather its tile data, decode what is not cached and
      * dispatch the worker render. Pulled out of the fan-out so the caller can hand each finished
      * template straight to phase 3 instead of collecting them all first.
+     *
+     * Each chunk (the part of the template inside one wplace tile) is drawn as one or more canvases
+     * ("units"). How big they are drawn depends on the zoom (see _getOverlayLodDrawSize): crosses
+     * only exist at full draw size when the map is zoomed in far enough to show them, otherwise a
+     * smaller raster looks the same and costs up to 25x less. A chunk whose full-size canvas would
+     * exceed OVERLAY_MAX_CANVAS_PX is split into cells, and only cells near the viewport get the
+     * full size -- a 1000x1000 chunk at draw size 5 used to be one 95MB raster, canvas and texture.
      * @param {Template} template
      * @returns {Promise<object|null>} What phase 3 needs to mount it, or `null` when there is
      *   nothing to draw for this template.
      */
     const prepareOverlayTemplate = async (template) => {
       if (!template.enabled) return null;
-      // If skipExisting and the merged full-canvas is already mounted, there is nothing to add —
-      // this holds for scoped and unscoped renders alike, since one canvas covers every tile.
-      if (skipExisting && mountedOverlaySourceIDs?.has(`BM-overlay-full-${template.sortID}`)) return null;
+      const sortIDStr = String(template.sortID);
+      const baseDraw = drawMultResult;
+      const hiDraw = gpuMode ? 1 : this._getOverlayLodDrawSize(baseDraw, lodContext.devicePxPerPixel);
+      // If skipExisting and the merged full-canvas is already mounted at this draw size, there is
+      // nothing to add -- this holds for scoped and unscoped renders alike, since one canvas covers
+      // every tile. Mounted at another size (the zoom changed), it has to be redrawn.
+      if (!gpuMode && skipExisting && mountedOverlaySourceIDs?.has(`BM-overlay-full-${template.sortID}`)
+        && (this._overlayFullMountDraw.get(sortIDStr) ?? drawMultResult) === hiDraw) return null;
       const tileKeys = this._getTemplateTileKeys(template, tilePrefixSet);
       if (!tileKeys.length) return null;
       // The merged path composites into one canvas spanning the WHOLE template and mounts it as the
@@ -1825,57 +1931,113 @@ export default class TemplateManager {
       // is drawn for them anyway, none of that machinery may run.
       const defaceNeedsLiveCheck = this.getDefaceDisplayMode() !== 'off';
 
-      // Phase 1: categorize tiles into cached / sample / bitmap buckets
+      const imageW = template.imageWidth;
+      const imageH = template.imageHeight;
+      const MAX_MERGED_PX = 4096; // max dimension for merged canvas
+      // Merged: the whole template at one draw size in one canvas. Zoomed out (draw size 1) this
+      // now takes templates up to 4096px, so a large template is one small canvas there.
+      const mergeCandidate = !gpuMode && coversAllTiles && imageW > 0 && imageH > 0
+        && imageW * hiDraw <= MAX_MERGED_PX && imageH * hiDraw <= MAX_MERGED_PX;
+      const maxCanvasSide = this._getOverlayMaxCanvasSide();
+      const makeLayout = (tileKey, dims) => {
+        const layout = this._getOverlayChunkLayout(
+          tileKey, dims, hiDraw, mergeCandidate ? null : lodContext.viewport, maxCanvasSide, mergeCandidate || gpuMode
+        );
+        for (const unit of layout.units) unit.sourceID = `BM-overlay-${unit.unitKey}-${template.sortID}`;
+        // Mounted in the other mode is not mounted in this one.
+        if (gpuMode) layout.sig = `gpu|${layout.sig}`;
+        return layout;
+      };
+      const normalKey = (unit) => this.getOverlayRasterCacheKey(unit.cacheTag, template.sortID, unit.draw, rasterModeKey, displayedColorsHash);
+      const defaceKey = (unit) => this._getDefaceRasterCacheKey(template, unit.cacheTag, unit.draw, rasterModeKey, displayedColorsHash);
+      const maskForUnit = (draw) => gpuMask ?? getMaskForDraw(draw, baseDraw);
+      /** A unit whose canvas is already up with exactly this raster is neither rendered nor
+       * re-uploaded. Panning changes which cells of a chunk are full size, and without this every
+       * cell of that chunk was redrawn, not just the ones that changed. */
+      const reuseIfMounted = (unit) => {
+        if (!skipExisting || mergeCandidate || !unit.cacheKey) return false;
+        if (this._overlayUnitMountSpec.get(unit.sourceID) !== unit.cacheKey) return false;
+        if (!mountedOverlaySourceIDs?.has(unit.sourceID)) return false;
+        unit.reuse = true;
+        return true;
+      };
+      const fillFromCache = (units) => {
+        for (const unit of units) {
+          if (reuseIfMounted(unit)) continue;
+          const cached = unit.cacheKey ? this.getOverlayRasterCacheEntry(unit.cacheKey) : null;
+          // No copy: the cached raster is only ever read from here on -- wrapped in an ImageData
+          // that the canvas upload copies out of, or structured-cloned (never transferred) into
+          // the merge worker.
+          if (cached?.pixels instanceof Uint8ClampedArray
+            && cached.width === unit.resultWidth && cached.height === unit.resultHeight) {
+            unit.pixels = cached.pixels;
+          }
+        }
+      };
+
+      // Phase 1: one job per chunk, holding its units and whatever they are rendered from.
       const yieldUi = createUiWorkScheduler(); // independent scheduler per template
-      const cachedTiles = [];
-      const sampleTiles = [];
+      const jobs = []; // { tileKey, sig, units, rawBuffer?, sampleData? }
       const bitmapTiles = [];
 
       // ── Pass 1: categorize tiles synchronously (fast-path) or collect for parallel extraction ──
       // Tiles with a raw binary sample buffer are resolved without any async work.
       // Tiles needing bitmap extraction are collected and fired in parallel below.
-      const slowTiles = []; // { tileKey, sourceID }
+      const slowTiles = []; // { tileKey, layout }
       // Tiles skipped because they are already mounted per-tile. The merged path can't be used when
       // any were skipped: it would composite only the collected tiles into a whole-template canvas
       // and then prune the mounted per-tile ones, blanking exactly the area that was already right.
       let skippedMountedTiles = false;
       for (const tileKey of tileKeys) {
-        const sourceID = `BM-overlay-${tileKey}-${template.sortID}`;
         // A chunk with erase pixels is rendered against the live canvas, so "its layer is already
         // mounted" says nothing about whether it is still correct: the cross computed before the
         // tile arrived would stay up forever.
         const chunkHoldsDeface = defaceNeedsLiveCheck && chunkDefaceFlags.get(tileKey) === true;
-        if (skipExisting && !chunkHoldsDeface && mountedOverlaySourceIDs?.has(sourceID)) { skippedMountedTiles = true; continue; }
+        const chunkKnownWithoutDeface = !defaceNeedsLiveCheck || chunkDefaceFlags.get(tileKey) === false;
+        const rawBuffer = (!backgroundMode && chunkKnownWithoutDeface)
+          ? template.getRawChunkBuffer(tileKey)
+          : null;
+        const header = rawBuffer ? readChunkSampleHeader(rawBuffer) : null;
+        const dims = header
+          ? { w: Math.max(1, header.width), h: Math.max(1, header.height) }
+          : this._getOverlayChunkDims(template, tileKey);
+        const layout = dims ? makeLayout(tileKey, dims) : null;
+        // Mounted is not enough: it has to be mounted in this layout, i.e. at the draw sizes the
+        // current zoom and viewport call for.
+        if (layout && skipExisting && !chunkHoldsDeface) {
+          const mounted = this._overlayChunkMounts.get(`${sortIDStr}|${tileKey}`);
+          if (mounted?.sig === layout.sig && mountedOverlaySourceIDs?.has(layout.units[0].sourceID)) {
+            skippedMountedTiles = true;
+            continue;
+          }
+        }
 
         // A chunk with #deface pixels has to be re-checked against the live canvas on every pass,
         // so it cannot take the raw-buffer fast path or come out of the raster cache. Which chunks
         // those are is learned on the first decode below and remembered per chunk, so a template
         // without erase pixels pays one slow pass per chunk and then behaves exactly as before.
-        const chunkKnownWithoutDeface = !defaceNeedsLiveCheck || chunkDefaceFlags.get(tileKey) === false;
-        const rawBuffer = (!backgroundMode && chunkKnownWithoutDeface)
-          ? template.getRawChunkBuffer(tileKey)
-          : null;
-        if (rawBuffer) {
-          const header = readChunkSampleHeader(rawBuffer);
-          if (header) {
-            const safeW = Math.max(1, header.width);
-            const safeH = Math.max(1, header.height);
-            const resultWidth = safeW * drawMultResult;
-            const resultHeight = safeH * drawMultResult;
-            const overlayCacheKey = this.getOverlayRasterCacheKey(tileKey, template.sortID, drawMultResult, displayMode, displayedColorsHash);
-            const cachedRaster = this.getOverlayRasterCacheEntry(overlayCacheKey);
-            if (cachedRaster?.pixels instanceof Uint8ClampedArray) {
-              // No copy: the cached raster is only ever read from here on -- wrapped in an
-              // ImageData that putImageData copies out of, or structured-cloned (never
-              // transferred) into the merge worker. Copying it cost a full tile raster per tile.
-              cachedTiles.push({ tileKey, sourceID, pixels: cachedRaster.pixels, resultWidth, resultHeight, safeW, safeH });
-            } else {
-              sampleTiles.push({ tileKey, sourceID, rawBuffer, resultWidth, resultHeight, safeW, safeH, overlayCacheKey });
-            }
+        // Erase-pixel chunks are cached too, keyed on the version of the live tile they were
+        // filtered against: until that tile changes, the filtered raster is still exact.
+        if (layout && chunkHoldsDeface && !backgroundMode) {
+          const entries = layout.units.map((unit) => this.getOverlayRasterCacheEntry(defaceKey(unit)));
+          const allCached = entries.every((entry, index) => (
+            entry?.pixels instanceof Uint8ClampedArray
+            && entry.width === layout.units[index].resultWidth
+            && entry.height === layout.units[index].resultHeight
+          ));
+          if (allCached) {
+            layout.units.forEach((unit, index) => { unit.pixels = entries[index].pixels; });
+            jobs.push({ tileKey, sig: layout.sig, units: layout.units });
             continue;
           }
         }
-        slowTiles.push({ tileKey, sourceID });
+        if (header && layout) {
+          for (const unit of layout.units) unit.cacheKey = normalKey(unit);
+          fillFromCache(layout.units);
+          jobs.push({ tileKey, sig: layout.sig, units: layout.units, rawBuffer });
+          continue;
+        }
+        slowTiles.push({ tileKey, layout });
       }
 
       if (this._activeOverlayGenerationId !== overlayGenerationId) return null;
@@ -1888,7 +2050,7 @@ export default class TemplateManager {
         await yieldUi();
         if (this._activeOverlayGenerationId !== overlayGenerationId) return null;
 
-        const slowResults = await Promise.all(slowTiles.map(async ({ tileKey, sourceID }) => {
+        const slowResults = await Promise.all(slowTiles.map(async ({ tileKey, layout }) => {
           let sampleData = await template.getChunkSamples(tileKey, { memorySaving: currentMemorySavingMode });
 
           let chunkHasDeface = false;
@@ -1907,6 +2069,10 @@ export default class TemplateManager {
           // Erase pixels are filtered whatever the mode: a #deface pixel sitting on an already
           // empty canvas pixel is in its correct state, so it must not be marked at all.
           const defaceFilter = !backgroundMode && chunkHasDeface;
+          // Set only once the samples really were filtered against live data; the raster is cached
+          // under it. Read before the await so a tile arriving meanwhile can only make it older.
+          let defaceApplied = false;
+          const defaceKeysCandidate = defaceFilter && layout ? layout.units.map(defaceKey) : null;
 
           if (sampleData && (backgroundMode || defaceFilter)) {
             // Diagnostic, because the catch below is silent by design and a failure here looks
@@ -1930,9 +2096,10 @@ export default class TemplateManager {
               if (!livePixels && backgroundMode) {
                 livePixels = await this._fetchLivePixelsShared(paddedTileKey, liveTileX, liveTileY);
               }
-              if (!(livePixels instanceof Uint8ClampedArray) || livePixels.length < 4) diag.noLivePixels++;
-              if (livePixels instanceof Uint8ClampedArray && livePixels.length >= 4) {
-                const liveTileSize = Math.round(Math.sqrt(livePixels.length / 4));
+              // `livePixels` is one alpha byte per pixel (see getCachedTilePixels).
+              if (!(livePixels instanceof Uint8ClampedArray) || livePixels.length < 1) diag.noLivePixels++;
+              if (livePixels instanceof Uint8ClampedArray && livePixels.length >= 1) {
+                const liveTileSize = Math.round(Math.sqrt(livePixels.length));
                 const filteredSample = {
                   ...sampleData,
                   x: new Uint16Array(sampleData.count),
@@ -1960,7 +2127,7 @@ export default class TemplateManager {
                     filteredSample.flags[wi] = sampleData.flags[i];
                     continue;
                   }
-                  const liveAlpha = livePixels[(ly * liveTileSize + lx) * 4 + 3];
+                  const liveAlpha = livePixels[ly * liveTileSize + lx];
                   // Background mode shows what is left to do, and for a #deface pixel that is the
                   // opposite test: it asks for the canvas to be EMPTY, so it is done once the live
                   // pixel is gone and still outstanding while paint is there. Sharing the
@@ -1989,6 +2156,7 @@ export default class TemplateManager {
                   }
                 }
                 sampleData = filteredSample;
+                defaceApplied = true;
               }
             } catch (exception) {
               // Was `catch (_) {}`: a throw here (a tainted-canvas read in getLiveTilePixels, for
@@ -1999,31 +2167,34 @@ export default class TemplateManager {
             }
           }
 
-          return { tileKey, sourceID, sampleData, defaceFilter };
+          return { tileKey, layout, sampleData, defaceFilter, defaceApplied, defaceKeysCandidate };
         }));
 
         if (this._activeOverlayGenerationId !== overlayGenerationId) return null;
 
-        for (const { tileKey, sourceID, sampleData, defaceFilter } of slowResults) {
+        for (const { tileKey, layout: plannedLayout, sampleData, defaceFilter, defaceApplied, defaceKeysCandidate } of slowResults) {
           if (sampleData) {
             const safeW = Math.max(1, Math.round(Number(sampleData.width) || 0));
             const safeH = Math.max(1, Math.round(Number(sampleData.height) || 0));
-            const resultWidth = safeW * drawMultResult;
-            const resultHeight = safeH * drawMultResult;
-            // A null key both skips the lookup and makes setOverlayRasterCacheEntry a no-op.
-            const overlayCacheKey = (backgroundMode || defaceFilter)
-              ? null
-              : this.getOverlayRasterCacheKey(tileKey, template.sortID, drawMultResult, displayMode, displayedColorsHash);
-            const cachedRaster = overlayCacheKey ? this.getOverlayRasterCacheEntry(overlayCacheKey) : null;
-            if (cachedRaster?.pixels instanceof Uint8ClampedArray) {
-              // No copy: the cached raster is only ever read from here on -- wrapped in an
-              // ImageData that putImageData copies out of, or structured-cloned (never
-              // transferred) into the merge worker. Copying it cost a full tile raster per tile.
-              cachedTiles.push({ tileKey, sourceID, pixels: cachedRaster.pixels, resultWidth, resultHeight, safeW, safeH });
-            } else {
-              sampleTiles.push({ tileKey, sourceID, sampleData, resultWidth, resultHeight, safeW, safeH, overlayCacheKey });
+            // Planned from the template's geometry; the samples are authoritative if they differ.
+            let layout = plannedLayout;
+            let plannedKeysValid = true;
+            if (!layout || layout.dims.w !== safeW || layout.dims.h !== safeH) {
+              layout = makeLayout(tileKey, { w: safeW, h: safeH });
+              plannedKeysValid = false;
             }
+            layout.units.forEach((unit, index) => {
+              // A null key both skips the lookup and makes setOverlayRasterCacheEntry a no-op.
+              unit.cacheKey = backgroundMode
+                ? null
+                : defaceFilter
+                  ? (defaceApplied ? (plannedKeysValid ? defaceKeysCandidate[index] : defaceKey(unit)) : null)
+                  : normalKey(unit);
+            });
+            fillFromCache(layout.units);
+            jobs.push({ tileKey, sig: layout.sig, units: layout.units, sampleData });
           } else {
+            const sourceID = `BM-overlay-${tileKey}-${template.sortID}`;
             let templateTileBitmap = await template.getChunked(tileKey, currentMemorySavingMode);
             // This path renders the stored bitmap tile straight out, with no samples to filter, so
             // an erase pixel here reaches the screen whatever the canvas says. Punch the ones that
@@ -2039,54 +2210,46 @@ export default class TemplateManager {
             }
             const safeW = Math.max(1, Math.round((templateTileBitmap?.width || 0) / template.shreadSize));
             const safeH = Math.max(1, Math.round((templateTileBitmap?.height || 0) / template.shreadSize));
-            const resultWidth = safeW * drawMultResult;
-            const resultHeight = safeH * drawMultResult;
-            bitmapTiles.push({ tileKey, sourceID, bitmap: templateTileBitmap, resultWidth, resultHeight, safeW, safeH });
+            const resultWidth = safeW * hiDraw;
+            const resultHeight = safeH * hiDraw;
+            bitmapTiles.push({ tileKey, sourceID, bitmap: templateTileBitmap, resultWidth, resultHeight, safeW, safeH, draw: hiDraw });
           }
         }
       }
 
       if (this._activeOverlayGenerationId !== overlayGenerationId) return null;
 
-      // Phase 2: render all tiles in the worker and merge into a single bitmap (if the template
-      // is small enough). Otherwise fall back to the per-tile batch approach.
-      const imageW = template.imageWidth;
-      const imageH = template.imageHeight;
-      const MAX_MERGED_PX = 4096; // max dimension for merged canvas
-      const canMerge = coversAllTiles && !skippedMountedTiles && imageW > 0 && imageH > 0 && bitmapTiles.length === 0
-        && imageW * drawMultResult <= MAX_MERGED_PX && imageH * drawMultResult <= MAX_MERGED_PX;
-
-      let workerPixelMap = new Map();
+      // Phase 2: render in the worker -- merged into a single bitmap if the template is small
+      // enough at this draw size, otherwise one raster per unit.
+      const canMerge = mergeCandidate && !skippedMountedTiles && bitmapTiles.length === 0 && jobs.length > 0;
       let mergedBitmap = null;
 
-      if (canMerge && (sampleTiles.length > 0 || cachedTiles.length > 0)) {
-        // Build sampleChunks (need rendering) and cachedChunks (pixels already available)
-        const sampleChunks = sampleTiles.map(t => {
-          const { offsetX, offsetY } = this._getTileOffsetInTemplate(template, t.tileKey);
-          // Reuse the raw buffer if available (fast-path tile): avoids a full encode cycle.
-          // Otherwise fall back to encoding from decoded sampleData (slow-path tile).
-          const sampleBytes = t.rawBuffer instanceof Uint8Array
-            ? t.rawBuffer.slice()
-            : encodeChunkSampleBytes(t.sampleData);
-          return {
-            sampleData: sampleBytes,
-            resultWidth: t.resultWidth,
-            resultHeight: t.resultHeight,
-            destX: offsetX * drawMultResult,
-            destY: offsetY * drawMultResult,
+      if (canMerge) {
+        // Merge layouts are a single whole-chunk unit per chunk.
+        const sampleChunks = [];
+        const cachedChunks = [];
+        for (const job of jobs) {
+          const unit = job.units[0];
+          const { offsetX, offsetY } = this._getTileOffsetInTemplate(template, job.tileKey);
+          const placement = {
+            resultWidth: unit.resultWidth,
+            resultHeight: unit.resultHeight,
+            destX: offsetX * hiDraw,
+            destY: offsetY * hiDraw,
           };
-        });
-        const cachedChunks = cachedTiles.map(t => {
-          const { offsetX, offsetY } = this._getTileOffsetInTemplate(template, t.tileKey);
-          return {
-            pixels: t.pixels,
-            resultWidth: t.resultWidth,
-            resultHeight: t.resultHeight,
-            destX: offsetX * drawMultResult,
-            destY: offsetY * drawMultResult,
-          };
-        });
-        const serializedMaskRowSpans = cloneMaskRowSpans(maskRowSpans);
+          if (unit.pixels) {
+            cachedChunks.push({ pixels: unit.pixels, ...placement });
+          } else {
+            // Reuse the raw buffer if available (fast-path tile): avoids a full encode cycle.
+            // Otherwise fall back to encoding from decoded sampleData (slow-path tile).
+            sampleChunks.push({
+              sampleData: job.rawBuffer instanceof Uint8Array ? job.rawBuffer.slice() : encodeChunkSampleBytes(job.sampleData),
+              ...placement,
+            });
+          }
+        }
+        const mask = getMaskForDraw(hiDraw, baseDraw);
+        const serializedMaskRowSpans = cloneMaskRowSpans(mask.maskRowSpans);
         // Deliberately NOT transferring cachedChunks pixels. Phase 3 falls back to per-tile
         // registration whenever the merge yields no bitmap (worker failure, cancelled
         // generation), and it reads these same arrays — transferring them detaches the
@@ -2095,57 +2258,75 @@ export default class TemplateManager {
           ...sampleChunks.map(c => c.sampleData.buffer),
           ...getMaskRowSpansTransferList(serializedMaskRowSpans),
         ];
-        const mergeResult = await templateWorkerManager.runTask('renderAndMergeOverlayChunks', {
-          canvasWidth: imageW * drawMultResult,
-          canvasHeight: imageH * drawMultResult,
-          sampleChunks,
-          cachedChunks,
-          drawSize: drawMultResult,
-          maskPoints,
-          maskRowSpans: serializedMaskRowSpans,
-          displayedColors: useUnfilteredRender ? null : displayedColors,
-          defaceRender: this.getDefaceDisplayMode(),
-          enforceTransparentAsDeface: template.enforceTransparentAsDeface === true,
-          transparentEraseColor: this.getTransparentEraseColor(),
-        }, { generation: overlayGenerationId, transferList: mergeTransferList });
-
-        if (this._activeOverlayGenerationId !== overlayGenerationId) return null;
-        mergedBitmap = mergeResult?.bitmap ?? null;
-      } else if (!canMerge && sampleTiles.length > 0) {
-        // Fall back: per-tile batch for large/bitmap templates
-        const batchChunks = sampleTiles.map(t => ({
-          tileKey: t.tileKey,
-          sampleData: t.rawBuffer instanceof Uint8Array
-            ? t.rawBuffer.slice()
-            : encodeChunkSampleBytes(t.sampleData),
-          resultWidth: t.resultWidth,
-          resultHeight: t.resultHeight,
-        }));
-        const serializedMaskRowSpans = cloneMaskRowSpans(maskRowSpans);
-        const batchTransferList = [
-          ...batchChunks.map(c => c.sampleData.buffer),
-          ...getMaskRowSpansTransferList(serializedMaskRowSpans),
-        ];
-        const batchResult = await templateWorkerManager.runTask('renderOverlayChunkBatch', {
-          chunks: batchChunks,
-          drawSize: drawMultResult,
-          maskPoints,
-          maskRowSpans: serializedMaskRowSpans,
-          displayedColors: useUnfilteredRender ? null : displayedColors,
-          defaceRender: this.getDefaceDisplayMode(),
-          enforceTransparentAsDeface: template.enforceTransparentAsDeface === true,
-          transparentEraseColor: this.getTransparentEraseColor(),
-        }, { generation: overlayGenerationId, transferList: batchTransferList });
-
-        if (this._activeOverlayGenerationId !== overlayGenerationId) return null;
-        if (Array.isArray(batchResult?.results)) {
-          for (const r of batchResult.results) {
-            if (r?.pixels instanceof Uint8ClampedArray) workerPixelMap.set(r.tileKey, r);
-          }
+        try {
+          const mergeResult = await templateWorkerManager.runTask('renderAndMergeOverlayChunks', {
+            canvasWidth: imageW * hiDraw,
+            canvasHeight: imageH * hiDraw,
+            sampleChunks,
+            cachedChunks,
+            drawSize: hiDraw,
+            maskPoints: mask.maskPoints,
+            maskRowSpans: serializedMaskRowSpans,
+            alphaScale: mask.alphaScale,
+            displayedColors: useUnfilteredRender ? null : displayedColors,
+            defaceRender: this.getDefaceDisplayMode(),
+            enforceTransparentAsDeface: template.enforceTransparentAsDeface === true,
+            transparentEraseColor: this.getTransparentEraseColor(),
+          }, { generation: overlayGenerationId, transferList: mergeTransferList });
+          mergedBitmap = mergeResult?.bitmap ?? null;
+        } catch (exception) {
+          noteOverlayIssue('merged render threw', exception?.message ?? String(exception));
         }
+
+        if (this._activeOverlayGenerationId !== overlayGenerationId) return null;
+      } else {
+        // One worker task per chunk, so a template's chunks spread over the worker pool; each task
+        // decodes the chunk's samples once and renders every pending unit of it.
+        const pendingJobs = jobs.filter((job) => job.units.some((unit) => !unit.pixels && !unit.reuse));
+        await Promise.all(pendingJobs.map(async (job) => {
+          const pending = job.units.filter((unit) => !unit.pixels && !unit.reuse);
+          const masks = {};
+          for (const unit of pending) masks[unit.draw] ??= maskForUnit(unit.draw);
+          let result = null;
+          try {
+            const sampleBytes = job.rawBuffer instanceof Uint8Array
+              ? job.rawBuffer.slice()
+              : encodeChunkSampleBytes(job.sampleData);
+            result = await templateWorkerManager.runTask('renderOverlaySubTiles', {
+              sampleData: sampleBytes,
+              masks,
+              rects: pending.map((unit) => ({
+                unitKey: unit.unitKey, x: unit.x, y: unit.y, w: unit.w, h: unit.h, drawSize: unit.draw,
+              })),
+              displayedColors: useUnfilteredRender ? null : displayedColors,
+              defaceRender: this.getDefaceDisplayMode(),
+              enforceTransparentAsDeface: template.enforceTransparentAsDeface === true,
+              transparentEraseColor: this.getTransparentEraseColor(),
+            }, { generation: overlayGenerationId, transferList: [sampleBytes.buffer] });
+          } catch (_) {
+            // Phase 3 renders whatever is still missing on the main thread.
+            result = null;
+          }
+          const byUnitKey = new Map((result?.results ?? []).map((entry) => [entry?.unitKey, entry]));
+          for (const unit of pending) {
+            const entry = byUnitKey.get(unit.unitKey);
+            if (!(entry?.pixels instanceof Uint8ClampedArray)) continue;
+            if (entry.pixels.length !== unit.resultWidth * unit.resultHeight * 4) continue;
+            unit.pixels = entry.pixels;
+            // Same array in the cache and in the ImageData mounted later: the upload reads it and
+            // nothing writes to it afterwards, so a copy would be pure allocation.
+            this.setOverlayRasterCacheEntry(unit.cacheKey, {
+              width: unit.resultWidth,
+              height: unit.resultHeight,
+              pixels: entry.pixels,
+            });
+          }
+        }));
+
+        if (this._activeOverlayGenerationId !== overlayGenerationId) return null;
       }
 
-      return { template, cachedTiles, sampleTiles, bitmapTiles, workerPixelMap, mergedBitmap, canMerge,
+      return { template, jobs, bitmapTiles, mergedBitmap, canMerge, hiDraw, baseDraw,
         useUnfilteredRender, drawMultTemplate, drawMultCenterTemplate };
     };
 
@@ -2155,76 +2336,103 @@ export default class TemplateManager {
     // wait. Mounting is now queued per template the moment its own phase 1+2 resolves, so
     // templates light up one by one and the first one shows up almost immediately.
     // Merged path: 1 addTemplateFullCanvas call per template (bitmap already composited by worker).
-    // Fallback path: per-tile addTemplateCanvas (large/bitmap templates).
+    // Fallback path: per-unit addTemplateCanvas (large/bitmap templates).
     const yieldUi = createUiWorkScheduler();
     // Set when a stale generation is detected mid-flight: the render is obsolete, so neither the
     // remaining preparations nor the queued mounts should keep spending time on it.
     let renderAborted = false;
+    // Set when the GPU layer could not be set up; the pass is then redone in canvas mode.
+    let gpuFailed = false;
     const mountOverlayResultTiles = async (result) => {
-      const { template, cachedTiles, sampleTiles, bitmapTiles, workerPixelMap, mergedBitmap, canMerge,
+      const { template, jobs, bitmapTiles, mergedBitmap, canMerge, hiDraw, baseDraw,
         useUnfilteredRender, drawMultTemplate, drawMultCenterTemplate } = result;
 
+      const diagEntry = (lodDiag.templates[`${template.sortID} ${template.displayName ?? ''}`] = {
+        hiDraw, merged: false, unitsByDraw: {}, reused: 0,
+      });
+      for (const job of jobs) {
+        for (const unit of job.units) {
+          if (unit.reuse) diagEntry.reused++;
+          diagEntry.unitsByDraw[unit.draw] = (diagEntry.unitsByDraw[unit.draw] ?? 0) + 1;
+        }
+      }
       if (canMerge && mergedBitmap instanceof ImageBitmap) {
+        diagEntry.merged = true;
         // Worker has already composited all tiles — one MapTiler call suffices.
         addTemplateFullCanvas(template.sortID, template.coords,
           [template.imageWidth, template.imageHeight], mergedBitmap, "overlay");
         mergedBitmap.close?.();
+        this._overlayFullMountDraw.set(String(template.sortID), hiDraw);
         this._pruneConflictingOverlayMounts(template.sortID, 'full');
         return;
       }
       if (canMerge) {
-        // Merge was attempted but produced nothing; the per-tile fallback below has to cover it.
+        // Merge was attempted but produced nothing; the per-unit fallback below has to cover it.
         noteOverlayIssue('merged render returned no bitmap', `sortID=${template?.sortID} name=${template?.displayName}`);
       }
 
-      // Fallback: per-tile registration (bitmap templates, very large templates, scoped renders)
-      if (cachedTiles.length || sampleTiles.length || bitmapTiles.length) {
+      // Per-unit registration (large templates, bitmap templates, scoped renders)
+      if (jobs.length || bitmapTiles.length) {
         this._pruneConflictingOverlayMounts(template.sortID, 'tiles');
       }
-      for (const t of cachedTiles) {
-        await yieldUi();
-        if (this._activeOverlayGenerationId !== overlayGenerationId) { renderAborted = true; return; }
-        // Hand the pixels over as ImageData. addTemplateCanvas putImageData's them straight into
-        // the source canvas, so staging them through an OffscreenCanvas first would just be an
-        // extra full-size allocation and blit per tile.
-        try {
-          addTemplateCanvas(template.sortID, t.tileKey, [t.safeW, t.safeH],
-            new ImageData(t.pixels, t.resultWidth, t.resultHeight), "overlay");
-        } catch (exception) {
-          noteOverlayIssue('cached tile canvas failed', `tile=${t.tileKey} ${exception?.message ?? exception}`);
-          continue;
-        }
-      }
-
-      for (const t of sampleTiles) {
-        await yieldUi();
-        if (this._activeOverlayGenerationId !== overlayGenerationId) { renderAborted = true; return; }
-        // Produce ImageData rather than a staging canvas — addTemplateCanvas writes it into the
-        // source canvas directly, so an intermediate OffscreenCanvas is a wasted alloc + blit.
-        let resultImage = null;
-        const workerResult = workerPixelMap.get(t.tileKey);
-        if (workerResult?.pixels instanceof Uint8ClampedArray) {
-          // Same array in the cache and in the ImageData below: putImageData reads it into the
-          // canvas and nothing writes to it afterwards, so the copy was pure allocation.
-          this.setOverlayRasterCacheEntry(t.overlayCacheKey, {
-            width: t.resultWidth,
-            height: t.resultHeight,
-            pixels: workerResult.pixels,
-          });
-          resultImage = new ImageData(workerResult.pixels, t.resultWidth, t.resultHeight);
-        }
-        if (!resultImage) {
-          const image = new ImageData(t.resultWidth, t.resultHeight);
-          const sampleDataForFallback = t.sampleData ??
-            (t.rawBuffer instanceof Uint8Array ? decodeChunkSampleBuffer(t.rawBuffer) : null);
-          if (useUnfilteredRender) {
-            renderSampleDataToImage({ sampleData: sampleDataForFallback, imageData: image, resultWidth: t.resultWidth, drawSize: drawMultResult, maskPoints, maskRowSpans, defaceRender: this.getDefaceDisplayMode(), enforceTransparentAsDeface: template.enforceTransparentAsDeface === true, transparentEraseColor: this.getTransparentEraseColor() });
-          } else if (!allColorsDisabled) {
-            renderSampleDataToImage({ sampleData: sampleDataForFallback, imageData: image, resultWidth: t.resultWidth, drawSize: drawMultResult, maskPoints, maskRowSpans, displayedColorSet, defaceRender: this.getDefaceDisplayMode(), enforceTransparentAsDeface: template.enforceTransparentAsDeface === true, transparentEraseColor: this.getTransparentEraseColor() });
+      for (const job of jobs) {
+        let decoded = null;
+        const uploads = [];
+        for (const unit of job.units) {
+          if (unit.reuse) continue;
+          await yieldUi();
+          if (this._activeOverlayGenerationId !== overlayGenerationId) { renderAborted = true; return; }
+          let pixels = unit.pixels;
+          if (!(pixels instanceof Uint8ClampedArray)) {
+            // The worker could not render it (no workers, or the task failed): do it here.
+            decoded ??= job.sampleData
+              ?? (job.rawBuffer instanceof Uint8Array ? decodeChunkSampleBuffer(job.rawBuffer) : null);
+            if (!decoded) continue;
+            const mask = maskForUnit(unit.draw);
+            const image = new ImageData(unit.resultWidth, unit.resultHeight);
+            if (!allColorsDisabled) {
+              renderSampleDataToImage({
+                sampleData: extractSubSampleData(decoded, unit),
+                imageData: image,
+                resultWidth: unit.resultWidth,
+                drawSize: unit.draw,
+                maskPoints: mask.maskPoints,
+                maskRowSpans: mask.maskRowSpans,
+                alphaScale: mask.alphaScale,
+                crossedDefaceMarker: mask.crossedDefaceMarker === true,
+                displayedColorSet: useUnfilteredRender ? null : displayedColorSet,
+                defaceRender: this.getDefaceDisplayMode(),
+                enforceTransparentAsDeface: template.enforceTransparentAsDeface === true,
+                transparentEraseColor: this.getTransparentEraseColor(),
+              });
+            }
+            pixels = image.data;
+            this.setOverlayRasterCacheEntry(unit.cacheKey, { width: unit.resultWidth, height: unit.resultHeight, pixels });
           }
-          resultImage = image;
+          // Hand the pixels over as ImageData. addTemplateCanvas uploads them straight into the
+          // source canvas, so staging them through an OffscreenCanvas first would just be an
+          // extra full-size allocation and blit per unit.
+          try {
+            const image = new ImageData(pixels, unit.resultWidth, unit.resultHeight);
+            const mount = gpuMode
+              ? addTemplateGpuCanvas(template.sortID, unit.unitKey, [unit.w, unit.h], image)
+              : addTemplateCanvas(template.sortID, unit.unitKey, [unit.w, unit.h], image, "overlay");
+            uploads.push(Promise.resolve(mount).then((ok) => {
+              if (gpuMode && ok === false) gpuFailed = true;
+            }).catch((exception) => {
+              noteOverlayIssue('tile canvas failed', `tile=${unit.unitKey} ${exception?.message ?? exception}`);
+            }));
+          } catch (exception) {
+            noteOverlayIssue('tile canvas failed', `tile=${unit.unitKey} ${exception?.message ?? exception}`);
+            continue;
+          }
+          if (unit.cacheKey) this._overlayUnitMountSpec.set(unit.sourceID, unit.cacheKey);
+          else this._overlayUnitMountSpec.delete(unit.sourceID);
         }
-        addTemplateCanvas(template.sortID, t.tileKey, [t.safeW, t.safeH], resultImage, "overlay");
+        // Replaced cells come down only once their successors are up, so a relayout (zoom, or a
+        // cell entering the viewport) never blinks the chunk out.
+        await Promise.all(uploads);
+        this._recordOverlayChunkMount(template.sortID, job.tileKey, job.sig, job.units.map((unit) => unit.sourceID));
       }
 
       // Hoisted: it depends only on the render-wide palette, but sat inside the loop and was
@@ -2238,7 +2446,7 @@ export default class TemplateManager {
         let resultCanvas = null;
         let resultContext = null;
         try {
-          if (!hasColorDisabled && drawMultTemplate === drawMultResult && displayMode !== 'fill') {
+          if (!hasColorDisabled && drawMultTemplate === t.draw && displayMode !== 'fill') {
             resultCanvas = new OffscreenCanvas(t.resultWidth, t.resultHeight);
             resultContext = resultCanvas.getContext('2d');
             resultContext.imageSmoothingEnabled = false;
@@ -2256,8 +2464,8 @@ export default class TemplateManager {
             const filterResult = await templateWorkerManager.runTask('filterTemplateBitmap', {
               templateData, templateWidth, templateHeight,
               resultWidth: t.resultWidth, resultHeight: t.resultHeight,
-              drawMultTemplate, drawMultResult, drawMultCenter: drawMultCenterTemplate,
-              maskPoints,
+              drawMultTemplate, drawMultResult: t.draw, drawMultCenter: drawMultCenterTemplate,
+              maskPoints: getMaskForDraw(t.draw, baseDraw).maskPoints,
               displayedColorsPacked: displayedColorsSorted,
               knownColorsPacked: knownColorsSorted,
               displayOther: displayOtherColor === true,
@@ -2280,7 +2488,12 @@ export default class TemplateManager {
           }
         }
         if (!resultCanvas) resultCanvas = new OffscreenCanvas(t.resultWidth, t.resultHeight);
-        addTemplateCanvas(template.sortID, t.tileKey, [t.safeW, t.safeH], resultCanvas, "overlay");
+        if (gpuMode) {
+          if (await addTemplateGpuCanvas(template.sortID, t.tileKey, [t.safeW, t.safeH], resultCanvas) === false) gpuFailed = true;
+        } else {
+          addTemplateCanvas(template.sortID, t.tileKey, [t.safeW, t.safeH], resultCanvas, "overlay");
+        }
+        this._recordOverlayChunkMount(template.sortID, t.tileKey, `bitmap:${t.draw}`, [t.sourceID]);
         cleanUpCanvas(resultCanvas);
         if (currentMemorySavingMode && t.bitmap) t.bitmap.close();
       }
@@ -2322,11 +2535,22 @@ export default class TemplateManager {
     });
     await mountChain; // every queued mount has to land before the signatures below are recorded
 
+    if (gpuFailed) {
+      // No WebGL custom layer on this map (or its shaders failed): fall back to canvas sources for
+      // the rest of the session. Every chunk's recorded layout is GPU-only, so all of them redraw.
+      this._gpuOverlayFailed = true;
+      const status = getGpuOverlayStatus();
+      noteOverlayIssue('GPU overlay unavailable, using canvas overlay', status?.error ?? 'unknown');
+      this._overlayRenderSignatures?.clear?.();
+      this.createOverlayOnMap(null, { immediate: true });
+      return;
+    }
+
     if (renderAborted || this._activeOverlayGenerationId !== overlayGenerationId) return;
 
     // Record what these layers were rendered with, so a later toggle-on can skip redoing them.
     if (!this._overlayRenderSignatures) this._overlayRenderSignatures = new Map();
-    const globalSignature = [drawMultResult, displayMode, displayedColorsHash, (this.isBackgroundModeEnabled() && !!this._livePixelsFetcher) ? 1 : 0].join('||');
+    const globalSignature = [drawMultResult, displayMode, displayedColorsHash, (this.isBackgroundModeEnabled() && !!this._livePixelsFetcher) ? 1 : 0, lodKey].join('||');
     for (const result of phase12Results) {
       if (!result?.template) continue;
       // A template with erase pixels is rendered against the live canvas, which the normal
@@ -2967,7 +3191,10 @@ export default class TemplateManager {
     const drawMult = this.getTemplateDrawSize(displayMode);
     const displayedColors = this.getDisplayedColorsSorted(this.getPaletteToggledStatus());
     const backgroundMode = this.isBackgroundModeEnabled() && !!this._livePixelsFetcher;
-    return [drawMult, displayMode, this.getOverlayDisplayedColorsHash(displayedColors), backgroundMode ? 1 : 0].join('||');
+    // The zoom level of detail too: layers mounted at another level are not what a render now
+    // would produce.
+    const lodKey = this._getOverlayLodKey(this._getOverlayLodContext().devicePxPerPixel);
+    return [drawMult, displayMode, this.getOverlayDisplayedColorsHash(displayedColors), backgroundMode ? 1 : 0, lodKey].join('||');
   }
 
   /** The per-template half of the render signature: anything about the template itself that
@@ -3039,6 +3266,16 @@ export default class TemplateManager {
     // Was a full scan of the cache with a substring test per key, which grew with the cache
     // rather than with the template being invalidated. The index gives exactly this template's
     // keys, so a template toggle costs what that template actually occupies.
+    // Mounted canvases of this template must not count as current either, or a render that
+    // skips existing ones would keep showing the invalidated pixels.
+    const sourceSuffix = `-${sortIDStr}`;
+    for (const sourceID of this._overlayUnitMountSpec?.keys() ?? []) {
+      if (sourceID.endsWith(sourceSuffix)) this._overlayUnitMountSpec.delete(sourceID);
+    }
+    for (const chunkKey of this._overlayChunkMounts?.keys() ?? []) {
+      if (chunkKey.startsWith(`${sortIDStr}|`)) this._overlayChunkMounts.delete(chunkKey);
+    }
+    this._overlayFullMountDraw?.delete(sortIDStr);
     const keys = this._overlayRasterCacheBySortID.get(sortIDStr);
     if (!keys) return;
     for (const key of keys) {
@@ -3095,14 +3332,40 @@ export default class TemplateManager {
 
   setOverlayRasterCacheEntry(cacheKey, entry) {
     if (!cacheKey || !entry) return;
+    // An erase-pixel raster for a newer live tile version supersedes the older one outright;
+    // dropping it now keeps stale versions from crowding real entries out of the LRU.
+    const defaceMarker = cacheKey.indexOf('||deface||');
+    if (defaceMarker >= 0) {
+      const chunkBase = cacheKey.slice(0, cacheKey.lastIndexOf('||'));
+      this._defaceRasterKeyByChunk ??= new Map();
+      const previousKey = this._defaceRasterKeyByChunk.get(chunkBase);
+      if (previousKey && previousKey !== cacheKey && this._overlayRasterCache.delete(previousKey)) {
+        this._unindexRasterCacheKey(previousKey);
+      }
+      this._defaceRasterKeyByChunk.set(chunkBase, cacheKey);
+    }
     if (this._overlayRasterCache.has(cacheKey)) {
       this._overlayRasterCache.delete(cacheKey);
     }
     this._overlayRasterCache.set(cacheKey, entry);
     this._indexRasterCacheKey(cacheKey);
-    while (this._overlayRasterCache.size > OVERLAY_RASTER_CACHE_MAX) {
+    // Bounded by bytes as well as count. A raster is the chunk upscaled by the draw size, so one
+    // 1000x1000 chunk at cross size 5 is ~95MB; 256 of those by count alone let a few large
+    // templates (fullvoid_paris_clean is ~300MB of rasters) pin gigabytes on top of the mounted
+    // canvases and GPU textures that already hold the same pixels. Summed here rather than kept
+    // as a running total, because entries also leave through several invalidation paths.
+    let totalBytes = 0;
+    for (const value of this._overlayRasterCache.values()) {
+      totalBytes += value?.pixels?.byteLength ?? 0;
+    }
+    while (
+      this._overlayRasterCache.size > OVERLAY_RASTER_CACHE_MAX
+      || (totalBytes > OVERLAY_RASTER_CACHE_MAX_BYTES && this._overlayRasterCache.size > 1)
+    ) {
       const oldestKey = this._overlayRasterCache.keys().next().value;
-      if (oldestKey === undefined) break;
+      // The entry just added is the newest; never evict it to make room for itself.
+      if (oldestKey === undefined || oldestKey === cacheKey) break;
+      totalBytes -= this._overlayRasterCache.get(oldestKey)?.pixels?.byteLength ?? 0;
       this._overlayRasterCache.delete(oldestKey);
       // An evicted key must leave the index too, or invalidation would later walk keys that are
       // no longer in the cache and the index would grow without bound.
@@ -3375,6 +3638,49 @@ export default class TemplateManager {
    */
   isMemorySavingModeOn() {
     return this.userSettings?.memorySavingMode ?? false;
+  }
+
+  /** Whether the overlay is drawn by the WebGL layer (crosses drawn on the GPU from 1x textures)
+   * rather than by canvas sources holding pre-drawn crosses. On unless the user turned it off;
+   * off for the rest of the session if this map/browser cannot run the layer.
+   * @returns {boolean}
+   */
+  isGpuOverlayEnabled() {
+    return this.userSettings?.gpuOverlay !== false && this._gpuOverlayFailed !== true;
+  }
+
+  /** Sets the `gpuOverlay` boolean in the `userSettings`.
+   * @param {boolean} value
+   */
+  async setGpuOverlay(value) {
+    this.userSettings.gpuOverlay = value === true;
+    this._gpuOverlayFailed = false;
+    this._gpuOverlayVerified = false;
+    this._lastGpuMaskKey = null;
+    this._overlayRenderSignatures?.clear?.();
+    await this.storeUserSettings();
+  }
+
+  /** Hands the GPU layer the mask for the current display mode, when it changed.
+   * @param {string} displayMode
+   * @param {number} drawSize
+   */
+  _pushGpuOverlayMask(displayMode, drawSize) {
+    const key = `${displayMode}|${drawSize}`;
+    if (this._lastGpuMaskKey === key) return;
+    const points = this.getTemplateMaskPoints(displayMode, drawSize, null);
+    const bits = new Array(drawSize * drawSize).fill(0);
+    for (const [x, y] of points) {
+      if (x >= 0 && y >= 0 && x < drawSize && y < drawSize) bits[y * drawSize + x] = 1;
+    }
+    // Faded average used when crosses are too small to draw (same rule as the canvas overlay).
+    const lowAlpha = displayMode === 'fill'
+      ? 1
+      : Math.min(1, Math.max(OVERLAY_LOWRES_MIN_ALPHA, points.length / (drawSize * drawSize)));
+    try {
+      setGpuOverlayMask({ draw: drawSize, bits, lowAlpha });
+      this._lastGpuMaskKey = key;
+    } catch (_) {}
   }
 
   /** Whether overlay rendering is limited to the visible part of the map. On by default.
@@ -3721,6 +4027,171 @@ export default class TemplateManager {
     return this.drawMult;
   }
 
+  /** The draw size worth rendering at the current zoom: the full one while its sub-pixels are at
+   * least OVERLAY_LOD_MIN_SUBPIXEL_PX device pixels on screen, otherwise 1.
+   * @param {number} baseDraw
+   * @param {number} devicePxPerPixel - device pixels per wplace pixel; not finite when unknown
+   * @returns {number}
+   */
+  _getOverlayLodDrawSize(baseDraw, devicePxPerPixel) {
+    if (!Number.isFinite(devicePxPerPixel) || devicePxPerPixel <= 0 || baseDraw <= 1) return baseDraw;
+    return devicePxPerPixel >= baseDraw * OVERLAY_LOD_MIN_SUBPIXEL_PX ? baseDraw : 1;
+  }
+
+  /** Identifies the level of detail in effect, for render signatures and for noticing a zoom
+   * that crossed a level boundary.
+   * @param {number} devicePxPerPixel
+   * @returns {string}
+   */
+  _getOverlayLodKey(devicePxPerPixel) {
+    // The GPU layer handles zoom in its shader: nothing mounted depends on it.
+    if (this.isGpuOverlayEnabled()) return 'gpu';
+    const modeDraw = this.getTemplateDrawSize(this.getTemplateDisplayMode());
+    return String(this._getOverlayLodDrawSize(modeDraw, devicePxPerPixel));
+  }
+
+  /** Zoom scale and the padded viewport in world pixels.
+   * @returns {{devicePxPerPixel: number, viewport: {minX: number, maxX: number, minY: number, maxY: number}|null}}
+   *   viewport is null when unknown or wrapping the antimeridian; everything then counts as near.
+   */
+  _getOverlayLodContext() {
+    let devicePxPerPixel = NaN;
+    try {
+      devicePxPerPixel = Number(getPixelPerWplacePixel()) * (Number(globalThis.devicePixelRatio) || 1);
+    } catch (_) {}
+    let viewport = null;
+    try {
+      const bounds = getMapBounds?.();
+      const sw = bounds?.sw;
+      const ne = bounds?.ne;
+      if (Array.isArray(sw) && Array.isArray(ne) && sw[1] <= ne[1]) {
+        const tileSize = this.tileSize;
+        const [tileSW, pixelSW] = coordsGeoCoordsToTileCoords(sw[0], sw[1], false);
+        const [tileNE, pixelNE] = coordsGeoCoordsToTileCoords(ne[0], ne[1], false);
+        const minX = tileSW[0] * tileSize + pixelSW[0];
+        const maxY = tileSW[1] * tileSize + pixelSW[1];
+        const maxX = tileNE[0] * tileSize + pixelNE[0];
+        const minY = tileNE[1] * tileSize + pixelNE[1];
+        if ([minX, maxX, minY, maxY].every(Number.isFinite) && maxX > minX && maxY > minY) {
+          const padX = Math.max(OVERLAY_HIRES_MIN_PAD_PX, (maxX - minX) * OVERLAY_HIRES_PAD_RATIO);
+          const padY = Math.max(OVERLAY_HIRES_MIN_PAD_PX, (maxY - minY) * OVERLAY_HIRES_PAD_RATIO);
+          viewport = { minX: minX - padX, maxX: maxX + padX, minY: minY - padY, maxY: maxY + padY };
+        }
+      }
+    } catch (_) {}
+    return { devicePxPerPixel, viewport };
+  }
+
+  /** Largest side of one overlay canvas on this device. */
+  _getOverlayMaxCanvasSide() {
+    let gpuMax = 4096;
+    try { gpuMax = Number(getMaxGpuTextureSize()) || 4096; } catch (_) {}
+    return Math.max(256, Math.min(OVERLAY_MAX_CANVAS_PX, gpuMax));
+  }
+
+  /** Size of a chunk in template pixels, from the template's geometry.
+   * @returns {{w: number, h: number}|null} null when the template's size is unknown.
+   */
+  _getOverlayChunkDims(template, tileKey) {
+    const imageW = Number(template?.imageWidth);
+    const imageH = Number(template?.imageHeight);
+    if (!(imageW > 0 && imageH > 0)) return null;
+    const parts = String(tileKey).split(',').map(Number);
+    const { offsetX, offsetY } = this._getTileOffsetInTemplate(template, tileKey);
+    const w = Math.min(this.tileSize - (parts[2] || 0), imageW - offsetX);
+    const h = Math.min(this.tileSize - (parts[3] || 0), imageH - offsetY);
+    return w > 0 && h > 0 ? { w, h } : null;
+  }
+
+  /** How one chunk is cut into canvases ("units") and at what draw size each is drawn.
+   *
+   * A unit is named like a chunk, its tile key shifted by its offset inside the chunk, so the
+   * geometry, prefix pruning and culling that work on chunk keys apply to it unchanged; the
+   * first unit always carries the chunk's own key.
+   * @param {string} tileKey - "tileX,tileY,pixelX,pixelY"
+   * @param {{w: number, h: number}} dims - chunk size in template pixels
+   * @param {number} hiDraw - draw size near the viewport
+   * @param {object|null} viewport - see _getOverlayLodContext; null draws every cell at hiDraw
+   * @param {number} maxCanvasSide
+   * @param {boolean} whole - one unit for the whole chunk at hiDraw (merged rendering)
+   * @returns {{dims: object, sig: string, units: object[]}}
+   */
+  _getOverlayChunkLayout(tileKey, dims, hiDraw, viewport, maxCanvasSide, whole) {
+    const parts = String(tileKey).split(',');
+    const prefix = `${parts[0]},${parts[1]}`;
+    const tileX = Number(parts[0]) || 0;
+    const tileY = Number(parts[1]) || 0;
+    const pixelX = Number(parts[2]) || 0;
+    const pixelY = Number(parts[3]) || 0;
+    const originX = tileX * this.tileSize + pixelX;
+    const originY = tileY * this.tileSize + pixelY;
+    const isNear = (x, y, w, h) => !viewport || (
+      originX + x < viewport.maxX && originX + x + w > viewport.minX
+      && originY + y < viewport.maxY && originY + y + h > viewport.minY
+    );
+    const rects = [];
+    const wholeChunk = (draw) => rects.push({ x: 0, y: 0, w: dims.w, h: dims.h, draw });
+    if (whole || hiDraw <= 1) {
+      wholeChunk(hiDraw);
+    } else {
+      const cell = Math.max(1, Math.floor(maxCanvasSide / hiDraw));
+      if (dims.w <= cell && dims.h <= cell) {
+        wholeChunk(isNear(0, 0, dims.w, dims.h) ? hiDraw : 1);
+      } else {
+        let anyNear = false;
+        for (let y = 0; y < dims.h; y += cell) {
+          for (let x = 0; x < dims.w; x += cell) {
+            const w = Math.min(cell, dims.w - x);
+            const h = Math.min(cell, dims.h - y);
+            const near = isNear(x, y, w, h);
+            anyNear ||= near;
+            rects.push({ x, y, w, h, draw: near ? hiDraw : 1 });
+          }
+        }
+        // Entirely away from the viewport: one 1x canvas instead of a grid of small ones.
+        if (!anyNear) {
+          rects.length = 0;
+          wholeChunk(1);
+        }
+      }
+    }
+    const units = rects.map((rect) => {
+      const unitKey = rect.x === 0 && rect.y === 0
+        ? tileKey
+        : `${prefix},${String(pixelX + rect.x).padStart(3, '0')},${String(pixelY + rect.y).padStart(3, '0')}`;
+      return {
+        ...rect,
+        unitKey,
+        // Raster cache keys also carry the size: the same corner can start cells of different sizes.
+        cacheTag: `${unitKey}#${rect.w}x${rect.h}`,
+        resultWidth: rect.w * rect.draw,
+        resultHeight: rect.h * rect.draw,
+        cacheKey: null,
+        pixels: null,
+        reuse: false,
+      };
+    });
+    const sig = rects.map((rect) => `${rect.x},${rect.y},${rect.w},${rect.h},${rect.draw}`).join(';');
+    return { dims, sig, units };
+  }
+
+  /** Remember what a chunk is mounted as, and take down canvases of its previous layout that the
+   * new one no longer uses (cells merged back into one canvas, or split differently). */
+  _recordOverlayChunkMount(sortID, tileKey, sig, sourceIDs) {
+    this._overlayChunkMounts ??= new Map();
+    const key = `${sortID}|${tileKey}`;
+    const previous = this._overlayChunkMounts.get(key);
+    if (previous) {
+      const next = new Set(sourceIDs);
+      const stale = previous.sourceIDs.filter((sourceID) => !next.has(sourceID));
+      if (stale.length) {
+        removeTemplateCanvasSources(stale, 'overlay');
+        stale.forEach((sourceID) => this._overlayUnitMountSpec?.delete(sourceID));
+      }
+    }
+    this._overlayChunkMounts.set(key, { sig, sourceIDs });
+  }
+
   /** Sets the template display mode.
    * @param {string} value - The value
    * @since 0.90.0
@@ -3885,11 +4356,23 @@ export default class TemplateManager {
    */
   setLatestTileBlob(tileKey, blob, lastModified = null) {
     if (!tileKey || !blob) return;
-    // Small and strictly bounded: only the tiles currently on screen are ever asked for.
+    const previous = this._latestTileBlobs.get(tileKey);
+    // The page re-requests tiles constantly (every zoom step, every pan back), and almost all of
+    // those are the same tile again. Treating each as new threw away the decoded pixels and fired
+    // a full erase-pixel redraw for nothing. Same Last-Modified and size = same tile.
+    if (previous && lastModified && previous.lastModified === lastModified && previous.blob?.size === blob.size) {
+      previous.time = Date.now();
+      this._latestTileBlobs.delete(tileKey);
+      this._latestTileBlobs.set(tileKey, previous);
+      return;
+    }
     this._tileBlobEpoch++;
-    if (this._latestTileBlobs.has(tileKey)) this._latestTileBlobs.delete(tileKey);
+    this._liveTileVersions.set(tileKey, (this._liveTileVersions.get(tileKey) ?? 0) + 1);
+    if (previous) this._latestTileBlobs.delete(tileKey);
     this._latestTileBlobs.set(tileKey, { blob, lastModified, time: Date.now() });
-    while (this._latestTileBlobs.size > 24) {
+    // Decoded entries are alpha only (1 MB a tile, not 4), so more tiles fit: a template larger
+    // than the old 24 kept evicting its own tiles and re-decoding them every pass.
+    while (this._latestTileBlobs.size > 64) {
       this._latestTileBlobs.delete(this._latestTileBlobs.keys().next().value);
     }
     this._requestDefaceOverlayRefresh(tileKey);
@@ -3927,6 +4410,15 @@ export default class TemplateManager {
       const tilePrefixes = this._pendingDefaceRefreshTiles;
       this._pendingDefaceRefreshTiles = new Set();
       if (!tilePrefixes.size) return;
+      // A template mounted as one merged canvas can only be redrawn whole: a render scoped to the
+      // changed tile mounts just that tile and prunes the merged canvas, blanking the rest of it.
+      for (const template of this.templatesArray ?? []) {
+        if (!(template?.enabled ?? true)) continue;
+        if (!bmCanvas.overlay?.[`BM-overlay-full-${template.sortID}`]) continue;
+        const prefixes = [...this._getTileKeysByPrefixMap(template).keys()];
+        if (!prefixes.some((prefix) => tilePrefixes.has(prefix))) continue;
+        for (const prefix of prefixes) tilePrefixes.add(prefix);
+      }
       this.createOverlayOnMap?.(null, { tilePrefixes, immediate: true });
     }, 150);
   }
@@ -3952,9 +4444,9 @@ export default class TemplateManager {
     const livePixels = await this.getCachedTilePixels(
       `${String(parts[0]).padStart(4, '0')},${String(parts[1]).padStart(4, '0')}`
     );
-    if (!(livePixels instanceof Uint8ClampedArray) || livePixels.length < 4) return { bitmap, hasDeface: false };
+    if (!(livePixels instanceof Uint8ClampedArray) || livePixels.length < 1) return { bitmap, hasDeface: false };
 
-    const liveTileSize = Math.round(Math.sqrt(livePixels.length / 4));
+    const liveTileSize = Math.round(Math.sqrt(livePixels.length));
     const offsetX = parts[2] || 0;
     const offsetY = parts[3] || 0;
     const step = Math.max(1, Math.trunc(Number(shreadSize) || 1));
@@ -3982,7 +4474,7 @@ export default class TemplateManager {
           const liveX = offsetX + lx;
           const liveY = offsetY + ly;
           if (liveX < 0 || liveY < 0 || liveX >= liveTileSize || liveY >= liveTileSize) continue;
-          if (livePixels[(liveY * liveTileSize + liveX) * 4 + 3] >= 1) continue; // still painted
+          if (livePixels[liveY * liveTileSize + liveX] >= 1) continue; // still painted
           for (let by = 0; by < step; by++) {
             const rowStart = ((ly * step + by) * bitmap.width + lx * step) * 4;
             for (let bx = 0; bx < step; bx++) data[rowStart + bx * 4 + 3] = 0;
@@ -4030,8 +4522,11 @@ export default class TemplateManager {
         context.clearRect(0, 0, size, size);
         context.drawImage(bitmap, 0, 0, size, size);
         bitmap.close();
-        const pixels = context.getImageData(0, 0, size, size).data;
-        latest.pixels = pixels;
+        const rgba = context.getImageData(0, 0, size, size).data;
+        // Only alpha is ever read (painted or not), so keep a quarter of the memory.
+        const pixels = new Uint8ClampedArray(size * size);
+        for (let index = 0, offset = 3; index < pixels.length; index++, offset += 4) pixels[index] = rgba[offset];
+        if (this._latestTileBlobs.get(tileKey) === latest) latest.pixels = pixels;
         return pixels;
       } catch (exception) {
         consoleWarn('[deface] Could not decode the cached tile.', exception);
@@ -4043,6 +4538,23 @@ export default class TemplateManager {
       }
     })();
     return latest.decoding;
+  }
+
+  /** Raster-cache key for an erase-pixel chunk: the normal key plus everything the live filter and
+   * the erase marking depend on, including the version of the live tile it was filtered against.
+   * @returns {string}
+   */
+  _getDefaceRasterCacheKey(template, tileKey, drawSize, displayMode, displayedColorsHash) {
+    const parts = String(tileKey).split(',');
+    const liveKey = `${String(parts[0]).padStart(4, '0')},${String(parts[1]).padStart(4, '0')}`;
+    return [
+      this.getOverlayRasterCacheKey(tileKey, template.sortID, drawSize, displayMode, displayedColorsHash),
+      'deface',
+      this.getDefaceDisplayMode(),
+      template.enforceTransparentAsDeface === true ? 1 : 0,
+      this.getTransparentEraseColor(),
+      this._liveTileVersions.get(liveKey) ?? 0,
+    ].join('||');
   }
 
   setLivePixelsFetcher(fn) {
@@ -4071,7 +4583,11 @@ export default class TemplateManager {
         if (!(pixels instanceof Uint8ClampedArray) && this._liveFetchCache.get(tileKey)?.promise === promise) {
           this._liveFetchCache.delete(tileKey);
         }
-        return pixels ?? null;
+        if (!(pixels instanceof Uint8ClampedArray)) return null;
+        // Same shape as getCachedTilePixels: one alpha byte per pixel.
+        const alpha = new Uint8ClampedArray(pixels.length >> 2);
+        for (let index = 0, offset = 3; index < alpha.length; index++, offset += 4) alpha[index] = pixels[offset];
+        return alpha;
       });
     this._liveFetchCache.delete(tileKey);
     this._liveFetchCache.set(tileKey, { promise, time: now });

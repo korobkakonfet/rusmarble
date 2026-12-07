@@ -1731,6 +1731,21 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   accent-color: #4f8ff7;
 }
 
+.bm-archive-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.bm-archive-option input {
+  flex: 0 0 auto;
+  margin: 0;
+  cursor: pointer;
+}
+
 .bm-archive-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

@@ -4496,6 +4496,58 @@ inject(() => {
     armedTemplatePick = null; // one fetch per pick
     return pick;
   };
+  // wplace's picker fetches the tile as `fetch(url, {})` and reads just the one pixel from it (no
+  // cache, no other use). For that exact call the network and the full-tile decode/re-encode are
+  // skipped: a blank tile carrying only the template pixel is built directly. Any other caller
+  // (progress scans pass a signal, other code passes no options) keeps the real tile below.
+  const isWplacePickerTileFetch = (args) => {
+    if (args.length !== 2 || typeof args[0] !== 'string') return false;
+    const init = args[1];
+    return !!init && typeof init === 'object' && Object.getPrototypeOf(init) === Object.prototype
+      && Object.keys(init).length === 0;
+  };
+  let pickPngCrcTable = null;
+  const pickPngCrc = (bytes) => {
+    if (!pickPngCrcTable) {
+      pickPngCrcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        pickPngCrcTable[n] = c >>> 0;
+      }
+    }
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) crc = pickPngCrcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+  const pickPngChunk = (type, data) => {
+    const chunk = new Uint8Array(12 + data.length);
+    const view = new DataView(chunk.buffer);
+    view.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) chunk[4 + i] = type.charCodeAt(i);
+    chunk.set(data, 8);
+    view.setUint32(8 + data.length, pickPngCrc(chunk.subarray(4, 8 + data.length)));
+    return chunk;
+  };
+  /** A transparent RGBA PNG tile with one pixel set. Mostly zero bytes, so it deflates in a few ms. */
+  const buildTemplatePickTile = async (pick, size = 1000) => {
+    if (typeof CompressionStream !== 'function' || pick.px >= size || pick.py >= size) return null;
+    const stride = 1 + size * 4; // filter byte (0 = None) + RGBA row
+    const raw = new Uint8Array(size * stride);
+    raw.set(pick.rgba, pick.py * stride + 1 + pick.px * 4);
+    const idat = new Uint8Array(await new Response(
+      new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))
+    ).arrayBuffer());
+    const ihdr = new Uint8Array(13);
+    const ihdrView = new DataView(ihdr.buffer);
+    ihdrView.setUint32(0, size);
+    ihdrView.setUint32(4, size);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 6; // RGBA
+    const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const blob = new Blob([signature, pickPngChunk('IHDR', ihdr), pickPngChunk('IDAT', idat), pickPngChunk('IEND', new Uint8Array(0))], { type: 'image/png' });
+    return new Response(blob, { status: 200, statusText: 'OK', headers: { 'content-type': 'image/png' } });
+  };
   const applyTemplatePickToResponse = async (response, pick) => {
     const tileSize = 1000;
     let bitmap = null;
@@ -4554,6 +4606,14 @@ inject(() => {
 
     const templatePick = safeModeEnabled ? null : takeArmedTemplatePick(endpointName);
     if (templatePick) {
+      if (isWplacePickerTileFetch(args)) {
+        try {
+          const quick = await buildTemplatePickTile(templatePick);
+          if (quick) return quick;
+        } catch (error) {
+          console.error(`%c${name}%c: Failed to build the template pick tile: `, consoleStyle, '', error);
+        }
+      }
       const pickResponse = await originalFetch.apply(this, args);
       try {
         return await applyTemplatePickToResponse(pickResponse, templatePick);
@@ -8099,6 +8159,7 @@ const applyLayoutLanguage = (value = null) => {
   setCheckboxLabelText('bm-background-mode-enabled', t('settings.backgroundMode'));
   setCheckboxLabelText('bm-memory-saving-enabled', t('settings.memorySaving'));
   setCheckboxLabelText('bm-offscreen-culling-enabled', t('settings.offscreenCulling'));
+  setCheckboxLabelText('bm-gpu-overlay-enabled', t('settings.gpuOverlay'));
   if (overlayResizeGrip) overlayResizeGrip.title = t('overlay.resizeTitle');
   setCheckboxLabelText('bm-debug-logs-enabled', t('settings.debugLogs'));
 
