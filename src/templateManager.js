@@ -4750,8 +4750,11 @@ export default class TemplateManager {
    */
   async pruneRemoteTemplatesByStreams(allowedStreams) {
     const allowed = new Set(normalizeTemplateSyncStreamsValue(allowedStreams));
+    // "all" subscribes to every stream: templates keep their own stream name, never "all".
+    const allowsEverything = allowed.has('all');
     const remoteTemplatesToRemove = (this.templatesArray ?? []).filter((template) => {
       if (!template) return false;
+      if (allowsEverything) return false;
       const store = this.templatesJSON?.templates?.[template.storageKey] ?? {};
       const isRemote = template.isRemote === true || store.remote === true;
       if (!isRemote) return false;

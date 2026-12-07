@@ -146,10 +146,33 @@ export function createTemplateSync({
   const getRemoteTemplateStream = (template, store = null) => normalizeRemoteStream(
     template?.remoteStream ?? store?.remoteStream
   );
+  /** Which stream a listed template is tracked under. The server reports a template's first
+   * membership as `stream`, so one in both "z" and "крым" said "z" even in the "крым" listing; a
+   * user subscribed only to "крым" stored it as "z", and the next save of the stream setting
+   * deleted it as belonging to an unsubscribed stream. The first membership the user subscribes
+   * to is used instead: the same for every listing it appears in (no duplicate imports) and
+   * always one the user keeps.
+   */
+  const pickEntryStream = (entryMeta, fallbackStream) => {
+    const memberships = (Array.isArray(entryMeta?.['streams']) ? entryMeta['streams'] : [entryMeta?.['stream']])
+      .filter((name) => typeof name === 'string' && name.trim())
+      .map(normalizeRemoteStream);
+    if (memberships.length) {
+      const subscribed = new Set(getConfiguredStreams());
+      const preferred = memberships.find((name) => subscribed.has(name));
+      if (preferred) return preferred;
+      const listing = normalizeRemoteStream(fallbackStream);
+      if (memberships.includes(listing)) return listing;
+      return memberships[0];
+    }
+    return normalizeRemoteStream(entryMeta?.['stream'] ?? fallbackStream);
+  };
   const parseTemplateEntry = (entry, fallbackStream = DEFAULT_TEMPLATE_STREAM) => {
-    const entryMeta = typeof entry === 'object' && entry !== null ? entry : null;
+    let entryMeta = typeof entry === 'object' && entry !== null ? entry : null;
     const templateName = typeof entry === 'string' ? entry : entry?.['name'];
-    const remoteStream = normalizeRemoteStream(entryMeta?.['stream'] ?? fallbackStream);
+    const remoteStream = entryMeta ? pickEntryStream(entryMeta, fallbackStream) : normalizeRemoteStream(fallbackStream);
+    // Downstream code reads entryMeta.stream directly, so it has to carry the same choice.
+    if (entryMeta && entryMeta['stream'] !== remoteStream) entryMeta = { ...entryMeta, 'stream': remoteStream };
     return { entryMeta, templateName, remoteStream };
   };
   const isSameRemoteTemplate = (template, templateName, remoteStream) => {
@@ -161,6 +184,37 @@ export function createTemplateSync({
     if (!isRemote) return false;
     if (getRemoteTemplateStream(template, store) !== normalizeRemoteStream(remoteStream)) return false;
     return template.displayName === templateName || template.remoteName === templateName;
+  };
+  /** Templates saved before the stream choice in pickEntryStream are tagged with the server's
+   * first membership. Re-tag them to the stream they are now listed under, so they are updated
+   * in place rather than imported a second time.
+   * @returns {boolean} whether any template was re-tagged
+   */
+  const retagMembershipStreams = (templateItems, listingStream) => {
+    if (!Array.isArray(templateItems) || templateItems.length === 0) return false;
+    let changed = false;
+    for (const entry of templateItems) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const memberships = new Set(
+        (Array.isArray(entry['streams']) ? entry['streams'] : [entry['stream']])
+          .filter((name) => typeof name === 'string' && name.trim())
+          .map(normalizeRemoteStream)
+      );
+      if (memberships.size < 2) continue;
+      const { templateName, remoteStream } = parseTemplateEntry(entry, listingStream);
+      if (!templateName) continue;
+      for (const template of templateManager.templatesArray ?? []) {
+        if (!template || (template.remoteName || template.displayName) !== templateName) continue;
+        const store = template.storageKey ? templateManager.templatesJSON?.templates?.[template.storageKey] : null;
+        if (!(template.isRemote === true || store?.remote === true)) continue;
+        const current = getRemoteTemplateStream(template, store);
+        if (current === remoteStream || !memberships.has(current)) continue;
+        template.remoteStream = remoteStream;
+        if (store) store.remoteStream = remoteStream;
+        changed = true;
+      }
+    }
+    return changed;
   };
   const findRemoteTemplateByIdentity = (templateName, remoteStream) => (
     (templateManager.templatesArray ?? []).find((template) => isSameRemoteTemplate(template, templateName, remoteStream))
@@ -175,12 +229,21 @@ export function createTemplateSync({
     );
     assertResponseOk(response, labelWithStream);
     const data = getResponseData(response, labelWithStream) ?? {};
-    const templateItems = Array.isArray(data)
+    const rawItems = Array.isArray(data)
       ? data
       : (Array.isArray(data?.['templates']) ? data['templates'] : []);
+    // A template in several subscribed streams is tracked under one of them (pickEntryStream)
+    // and handled by that stream's listing only. Order / to-top / highlight differ per stream,
+    // so taking it from every listing made its flags flip on each poll.
+    const subscribed = new Set(getConfiguredStreams());
+    const templateItems = (Array.isArray(rawItems) ? rawItems : []).filter((entry) => {
+      if (typeof entry !== 'object' || entry === null) return true;
+      const { remoteStream } = parseTemplateEntry(entry, normalizedStream);
+      return remoteStream === normalizedStream || !subscribed.has(remoteStream);
+    });
     return {
       stream: normalizedStream,
-      templateItems: Array.isArray(templateItems) ? templateItems : [],
+      templateItems,
     };
   };
 
@@ -598,22 +661,9 @@ export function createTemplateSync({
             prevOrder !== nextOrder;
         }
 
-        if (Array.isArray(coordsMeta) && coordsMeta.length === 4) {
-          const normalizedCoords = coordsMeta.map(Number);
-          const prevRemoteCoords = Array.isArray(existingTemplate.remoteCoords)
-            ? existingTemplate.remoteCoords
-            : (Array.isArray(store?.remoteCoords) ? store.remoteCoords : null);
-          const coordsChanged = !prevRemoteCoords
-            || prevRemoteCoords.length !== 4
-            || prevRemoteCoords.some((value, index) => Number(value) !== normalizedCoords[index]);
-          if (coordsChanged) {
-            existingTemplate.remoteCoords = normalizedCoords;
-            if (store) {
-              store.remoteCoords = normalizedCoords;
-            }
-            anyChanged = true;
-          }
-        }
+        // remoteCoords is deliberately not updated here: it records where the local copy was
+        // built, and a move is only applied by re-importing. Overwriting it made a moved template
+        // look current, so it stayed at its old position.
 
         if (!flagsChanged) { continue; }
 
@@ -700,6 +750,7 @@ export function createTemplateSync({
       const listedKeys = new Set();
       const entriesToCheck = [];
       for (const { stream, templateItems } of polledListings) {
+        if (retagMembershipStreams(templateItems, stream)) await templateManager.storeTemplates();
         await adoptLegacyLocalTemplates(templateItems, stream);
         await syncRemoteTemplateFlags(templateItems, stream);
         await pruneMissingRemoteTemplates(templateItems, stream);
@@ -720,65 +771,50 @@ export function createTemplateSync({
         }
       }
       {
+        let metadataDirty = false;
         for (const parsed of entriesToCheck) {
           const { entryMeta, templateName, remoteStream } = parsed;
           const updatedAt = entryMeta?.['updated_at'] ?? null;
           const imageUpdatedAt = entryMeta?.['image_updated_at'] ?? null;
-          const isDeleted = entryMeta?.['deleted'] === true;
           if (!templateName) { continue; }
-          if (isDeleted) { continue; }
+          if (entryMeta?.['deleted'] === true) { continue; }
           const existingTemplate = findRemoteTemplateByIdentity(templateName, remoteStream);
-          const existingStore = existingTemplate?.storageKey
-            ? templateManager.templatesJSON?.templates?.[existingTemplate.storageKey]
-            : null;
-          const existingUpdatedAt =
-            existingStore?.remoteUpdatedAt ??
-            existingTemplate?.remoteUpdatedAt ??
-            null;
-          const existingImageUpdatedAt =
-            existingStore?.remoteImageUpdatedAt ??
-            existingTemplate?.remoteImageUpdatedAt ??
-            existingUpdatedAt ??
-            null;
-          const flagsAppliedAt =
-            existingStore?.remoteFlagsAppliedAt ??
-            existingTemplate?.remoteFlagsAppliedAt ??
-            null;
-          const normalizedUpdatedAt = normalizeUpdatedAt(updatedAt);
-          const normalizedExistingUpdatedAt = normalizeUpdatedAt(existingUpdatedAt);
-          const normalizedImageUpdatedAt = normalizeUpdatedAt(imageUpdatedAt ?? updatedAt);
-          const normalizedExistingImageUpdatedAt = normalizeUpdatedAt(existingImageUpdatedAt);
-          const normalizedFlagsAppliedAt = normalizeUpdatedAt(flagsAppliedAt);
-          const imageChanged = !!normalizedImageUpdatedAt && normalizedImageUpdatedAt !== normalizedExistingImageUpdatedAt;
-          if (normalizedUpdatedAt && normalizedFlagsAppliedAt && normalizedUpdatedAt === normalizedFlagsAppliedAt && !imageChanged) {
+          // Same decision as the import itself: only a new image or position is an update.
+          // Anything else that moved updated_at is applied here, without a download.
+          const state = existingTemplate ? getLocalSyncState(templateName, remoteStream, entryMeta) : null;
+          if (state?.upToDate) {
+            if (state.metadataOnly) {
+              for (const template of state.matchingRemoteTemplates) {
+                const store = template?.storageKey ? templateManager.templatesJSON?.templates?.[template.storageKey] : null;
+                metadataDirty = applyEntryMetadata(template, store, entryMeta) || metadataDirty;
+              }
+            }
             continue;
           }
-          const isMissingLocal = !existingTemplate;
-          const isChanged = isMissingLocal
-            || imageChanged
-            || (normalizedUpdatedAt && normalizedUpdatedAt !== normalizedExistingUpdatedAt);
-          if (isChanged) {
-            promptPieces.push(`${remoteStream}:${templateName}::${normalizedUpdatedAt ?? 'missing'}::${normalizedImageUpdatedAt ?? 'missing'}`);
-            const updateReasons = [];
-            if (isMissingLocal) { updateReasons.push('missing-local'); }
-            if (normalizedUpdatedAt && normalizedUpdatedAt !== normalizedExistingUpdatedAt) { updateReasons.push('updated_at-changed'); }
-            if (imageChanged) { updateReasons.push('image_updated_at-changed'); }
-            const reasonText = updateReasons.length ? updateReasons.join(', ') : 'unknown';
-            consoleLog(
-              `%c${name}%c: Template update flagged for "%s" (stream: %s, reason: %s). updated_at=%s, local_updated_at=%s, image_updated_at=%s, local_image_updated_at=%s, flags_applied_at=%s`,
-              consoleStyle,
-              '',
-              templateName,
-              remoteStream,
-              reasonText,
-              updatedAt,
-              existingUpdatedAt,
-              imageUpdatedAt,
-              existingImageUpdatedAt,
-              flagsAppliedAt
-            );
-            changedCount += 1;
-          }
+          const normalizedUpdatedAt = normalizeUpdatedAt(updatedAt);
+          const normalizedImageUpdatedAt = normalizeUpdatedAt(imageUpdatedAt ?? updatedAt);
+          promptPieces.push(`${remoteStream}:${templateName}::${normalizedUpdatedAt ?? 'missing'}::${normalizedImageUpdatedAt ?? 'missing'}`);
+          const updateReasons = [];
+          if (!existingTemplate) { updateReasons.push('missing-local'); }
+          if (state?.reasons?.imageChanged) { updateReasons.push('image_updated_at-changed'); }
+          if (state?.reasons?.coordsChanged) { updateReasons.push('coords-changed'); }
+          if (state?.reasons?.needsPaletteRebuild) { updateReasons.push('palette-rebuild'); }
+          if (state && !updateReasons.length && state.reasons?.updatedChanged) { updateReasons.push('updated_at-changed'); }
+          consoleLog(
+            `%c${name}%c: Template update flagged for "%s" (stream: %s, reason: %s). updated_at=%s, image_updated_at=%s`,
+            consoleStyle,
+            '',
+            templateName,
+            remoteStream,
+            updateReasons.length ? updateReasons.join(', ') : 'unknown',
+            updatedAt,
+            imageUpdatedAt
+          );
+          changedCount += 1;
+        }
+        if (metadataDirty) {
+          await templateManager.storeTemplates();
+          safeCall(buildTemplateFilterList);
         }
       }
       const nextPromptKey = promptPieces.length ? promptPieces.join('|') : null;
@@ -995,15 +1031,59 @@ export function createTemplateSync({
       ?? 0
     );
     // Old remote templates may contain non-palette "other" colors due browser decode variance.
-    // Rebuild once even without remote image timestamp changes to normalize them.
-    const needsPaletteRebuild = existingOtherCount > 0;
+    // Rebuild once per image version to normalize them -- recorded, so a template whose colours
+    // stay outside the palette is not rebuilt again on every single sync.
+    const needsPaletteRebuild = existingOtherCount > 0
+      && (existingStore?.remotePaletteRebuiltFor ?? preferredTemplate?.remotePaletteRebuiltFor ?? null)
+        !== normalizedImageUpdatedAt;
+    // Only the image and the position need a new download. updated_at also moves for order /
+    // to-top / highlight edits, for a stream editor save of every template in the stream, and
+    // when the server's sync puts upstream's timestamp back; those are applied in place
+    // (applyEntryMetadata). Templates saved before remoteCoords existed fall back to the old
+    // timestamp rule.
+    const entryCoords = parseCoordsValue(entryMeta?.['coords']);
+    const storedCoords = parseCoordsValue(existingStore?.remoteCoords ?? preferredTemplate?.remoteCoords);
+    const coordsKnown = !!entryCoords && !!storedCoords;
+    const coordsChanged = coordsKnown && entryCoords.some((value, index) => value !== storedCoords[index]);
+    const metadataCurrent = coordsKnown ? !coordsChanged : (!updatedChanged || flagsOnlyAlreadyApplied);
+    const upToDate = !imageChanged && metadataCurrent && !needsPaletteRebuild;
     return {
       matchingTemplates,
       matchingRemoteTemplates,
       preferredTemplate,
-      upToDate: !imageChanged && (!updatedChanged || flagsOnlyAlreadyApplied) && !needsPaletteRebuild,
+      upToDate,
+      metadataOnly: upToDate && updatedChanged,
+      reasons: { imageChanged, updatedChanged, coordsChanged, needsPaletteRebuild },
     };
   };
+
+  /** Brings a local copy's server metadata (timestamp, to-top, highlight, order) up to date
+   * without downloading anything.
+   * @returns {boolean} whether anything changed
+   */
+  const applyEntryMetadata = (template, store, entryMeta) => {
+    if (!template || !entryMeta) return false;
+    const has = (key) => Object.prototype.hasOwnProperty.call(entryMeta, key);
+    const next = {};
+    if (has('updated_at')) {
+      next.remoteUpdatedAt = entryMeta['updated_at'] ?? null;
+      // Marks the flags as current for this timestamp (read by the update poll).
+      next.remoteFlagsAppliedAt = entryMeta['updated_at'] ?? null;
+    }
+    if (has('to_top')) next.remoteToTop = normalizeFlag(entryMeta['to_top']);
+    if (has('to_top_at')) next.remoteToTopAt = entryMeta['to_top_at'] ?? null;
+    if (has('highlighted')) next.remoteHighlighted = normalizeFlag(entryMeta['highlighted']);
+    if (has('highlighted_at')) next.remoteHighlightedAt = entryMeta['highlighted_at'] ?? null;
+    if (has('order')) next.remoteOrder = normalizeRemoteOrder(entryMeta['order']);
+    let changed = false;
+    for (const [key, value] of Object.entries(next)) {
+      if (template[key] !== value) { template[key] = value; changed = true; }
+      if (store && store[key] !== value) { store[key] = value; changed = true; }
+    }
+    return changed;
+  };
+  /** Set by applyEntryMetadata calls during a full sync, so it persists them once at the end. */
+  let syncMetadataDirty = false;
 
   /** Downloads started ahead of the sequential import loop, keyed `stream:name`.
    * Template creation (palette conversion, chunking) has to stay sequential, but the network part
@@ -1131,6 +1211,7 @@ export function createTemplateSync({
         matchingRemoteTemplates,
         preferredTemplate,
         upToDate,
+        metadataOnly,
       } = getLocalSyncState(trimmedName, normalizedStream, entryMeta);
       const existingStore = preferredTemplate?.storageKey
         ? templateManager.templatesJSON?.templates?.[preferredTemplate.storageKey]
@@ -1143,6 +1224,20 @@ export function createTemplateSync({
       if (!force && upToDate) {
         // Release a payload prefetched for it anyway, or it holds a look-ahead slot forever.
         takePrefetchedPayload(normalizedStream, trimmedName);
+        if (metadataOnly) {
+          let changed = false;
+          for (const template of matchingRemoteTemplates) {
+            const store = template?.storageKey ? templateManager.templatesJSON?.templates?.[template.storageKey] : null;
+            changed = applyEntryMetadata(template, store, entryMeta) || changed;
+          }
+          if (changed) {
+            syncMetadataDirty = true;
+            if (refreshUi) {
+              await templateManager.storeTemplates();
+              safeCall(buildTemplateFilterListOverride ?? buildTemplateFilterList);
+            }
+          }
+        }
         return null;
       }
       const fetchPayload = () => readTemplatePayloadFromStream({
@@ -1184,6 +1279,9 @@ export function createTemplateSync({
       const createdStore = created?.storageKey
         ? templateManager.templatesJSON?.templates?.[created.storageKey]
         : null;
+      // The image version this build normalized; see needsPaletteRebuild.
+      if (created) created.remotePaletteRebuiltFor = normalizeUpdatedAt(payload.imageUpdatedAt);
+      if (createdStore) createdStore.remotePaletteRebuiltFor = normalizeUpdatedAt(payload.imageUpdatedAt);
       if (created && existingPalette) {
         Object.entries(existingPalette).forEach(([rgb, metaValue]) => {
           if (created.colorPalette?.[rgb]) {
@@ -1532,12 +1630,14 @@ export function createTemplateSync({
       );
       const listedKeys = new Set();
       const cancelPrefetches = [];
+      syncMetadataDirty = false;
       try {
         for (const { stream, templateItems } of streamListings) {
           if (!Array.isArray(templateItems) || templateItems.length === 0) {
             continue;
           }
           hasServerTemplates = true;
+          if (retagMembershipStreams(templateItems, stream)) await templateManager.storeTemplates();
           await adoptLegacyLocalTemplates(templateItems, stream);
           const parsedEntries = templateItems.map((entry) => parseTemplateEntry(entry, stream));
           // Downloads for this stream run ahead while the loop below builds templates one by one.
@@ -1604,7 +1704,11 @@ export function createTemplateSync({
         templateManager.createOverlayOnMapVisibleOnly();
         safeCall(buildTemplateFilterListOverride ?? buildTemplateFilterList);
         safeCall(buildColorFilterListOverride ?? autoSyncBuildColorFilterList);
+      } else if (syncMetadataDirty) {
+        await templateManager.storeTemplates();
+        safeCall(buildTemplateFilterListOverride ?? buildTemplateFilterList);
       }
+      syncMetadataDirty = false;
       if (typeof statusHandler === 'function') {
         statusHandler(`Synced ${importedCount} template${importedCount === 1 ? '' : 's'}.`);
       }
