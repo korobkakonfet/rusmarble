@@ -680,16 +680,24 @@ export function registerBmCanvasRestoreOnStyleChange() {
     };
     // The GPU overlay layer is part of the style too. Its layer object is kept on
     // document.head.__bmGpuOverlay, so re-adding it needs nothing from outside this function.
-    const restoreGpuLayer = () => {
+    const restoreGpuLayer = (attempt = 0) => {
       const gpu = document.head["__bmGpuOverlay"];
       if (!gpu?.layer || gpu.failed || !gpu.order?.length) return;
       if (map["getLayer"](gpu.layer.id)) { try { gpu.fixOrder?.(); } catch (_) {} return; }
       const order = map["getLayersOrder"]?.() ?? [];
       const before = order.find((id) => id.startsWith("BM" + "-error-") || id === "pixel-hover-ghost");
-      try { map["addLayer"](gpu.layer, before); } catch (_) {}
+      try {
+        map["addLayer"](gpu.layer, before);
+        if (gpu.diag) gpu.diag.restored = (gpu.diag.restored ?? 0) + 1;
+      } catch (error) {
+        // Rejected while the new style is still loading; try again shortly rather than leaving
+        // the overlay gone until the next chunk happens to be mounted.
+        if (gpu.diag) gpu.diag.lastRestoreError = String(error?.message || error);
+        if (attempt < 20) setTimeout(() => restoreGpuLayer(attempt + 1), 250);
+      }
     };
     const restoreAll = bmCanvasRestore;
-    const bmCanvasRestoreWithGpu = () => { restoreAll(); restoreGpuLayer(); };
+    const bmCanvasRestoreWithGpu = () => { restoreAll(); restoreGpuLayer(0); };
     Object.defineProperty(bmCanvasRestoreWithGpu, "name", { value: handlerName });
     map["on"]("styledata", bmCanvasRestoreWithGpu);
   }, bmCanvas);
@@ -743,7 +751,9 @@ export function getUsageLayersOpacity(usage) {
 
 export function setUsageLayersOpacity(usage, opacity) {
   usageLayersOpacity[usage] = opacity;
-  if (usage === 'overlay' && gpuOverlayIds.size) {
+  if (usage === 'overlay') {
+    // Always, even with nothing on the GPU layer right now: its opacity outlives its chunks, so
+    // a skipped "back to 1" would leave every later chunk invisible.
     try { controlMapTiler(bmGpuOverlayPageOp, 'usageOpacity', opacity); } catch (_) {}
   }
   const sourceIDs = Object.keys(bmCanvas[usage] ?? {});
@@ -1822,6 +1832,8 @@ function bmGpuOverlayPageOp(map, op, payload) {
             uLowAlpha: gl.getUniformLocation(program, "u_lowAlpha"),
             uOpacity: gl.getUniformLocation(program, "u_opacity"),
             matrix: new Float32Array(16),
+            maxAttribs: Math.min(16, gl.getParameter(gl.MAX_VERTEX_ATTRIBS) | 0),
+            vaoExt: typeof gl.bindVertexArray === "function" ? null : gl.getExtension("OES_vertex_array_object"),
           };
           // Textures belong to the context; a re-added layer (style change) uploads them again.
           Object.values(state.entries).forEach((entry) => { entry.tex = null; entry.texVersion = -1; });
@@ -1906,10 +1918,19 @@ function bmGpuOverlayPageOp(map, op, payload) {
         }
         diag.matrix = chosen;
         const mask = state.mask;
+        // The context is MapLibre's and arrives in whatever state its last draw left. A vertex
+        // array object still bound would have our attribute written into it (breaking that
+        // MapLibre layer), and any other attribute left enabled without a buffer makes our draws
+        // fail outright -- crosses then vanish depending on what was drawn just before.
+        if (typeof gl.bindVertexArray === "function") gl.bindVertexArray(null);
+        else g.vaoExt?.bindVertexArrayOES(null);
+        for (let i = 0; i < g.maxAttribs; i++) if (i !== g.aPos) gl.disableVertexAttribArray(i);
         gl.useProgram(g.program);
         gl.bindBuffer(gl.ARRAY_BUFFER, g.buffer);
         gl.enableVertexAttribArray(g.aPos);
         gl.vertexAttribPointer(g.aPos, 2, gl.FLOAT, false, 0, 0);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.colorMask(true, true, true, true);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         gl.disable(gl.DEPTH_TEST);
@@ -1982,6 +2003,7 @@ function bmGpuOverlayPageOp(map, op, payload) {
         diag.drawn = drawn;
         diag.entries = state.order.length;
         diag.glError = gl.getError();
+        if (diag.glError) { diag.glErrorFrames = (diag.glErrorFrames ?? 0) + 1; diag.lastGlError = diag.glError; }
       },
     };
   };
@@ -1995,8 +2017,14 @@ function bmGpuOverlayPageOp(map, op, payload) {
       try {
         map["addLayer"](state.layer, before);
       } catch (error) {
+        const message = String(error?.message || error);
+        // A style mid-reload rejects every addLayer; that is not "this map cannot do it".
+        if (/not done loading|style is not/i.test(message)) {
+          state.error = message;
+          return undefined;
+        }
         state.failed = true;
-        state.error = String(error?.message || error);
+        state.error = message;
         return false;
       }
     }

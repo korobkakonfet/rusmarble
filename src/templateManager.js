@@ -1823,9 +1823,11 @@ export default class TemplateManager {
     // GPU mode: every chunk is one 1x texture and the map's shader draws the mask at whatever size
     // the pixels have on screen, so there are no draw sizes, cells or zoom levels to manage here.
     let gpuMode = this.isGpuOverlayEnabled();
-    if (gpuMode && this._gpuOverlayVerified !== true) {
-      // On by default, so check support before the first pass instead of rendering it in GPU mode
-      // and redoing it in canvas mode after the layer turns out not to work.
+    if (gpuMode) {
+      // On by default, so support is checked before the first pass instead of rendering it in GPU
+      // mode and redoing it in canvas mode after the layer turns out not to work. Repeated every
+      // pass (a cheap lookup once the layer is up): it also puts the layer back if a style reload
+      // dropped it, so a pan is enough to bring the crosses back.
       const supported = ensureGpuOverlayLayer();
       if (supported === false) {
         this._gpuOverlayFailed = true;
