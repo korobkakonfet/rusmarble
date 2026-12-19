@@ -757,26 +757,98 @@ export default class ApiManager {
     this.#maybeTriggerEasterEgg();
   }
 
-  #isRuspixelAllianceText(text) {
+  /** Alliances whose painters get a flag on the pixel info card: `card` is the card background
+   * class, `text` the alliance name's class (null: the name keeps wplace's own look). Ruspixel
+   * keeps its original class names.
+   * @since 0.87.164
+   */
+  static #ALLIANCE_FLAGS = [
+    {
+      card: 'bm-ruspixel-flag',
+      text: 'bm-ruspixel-flag-text',
+      matches: (normalized) => (
+        normalized.includes('ruspixel') ||
+        normalized.includes('ruspixe') ||
+        normalized.includes('руспиксель') ||
+        normalized.includes('руспиксел') ||
+        normalized.includes('руспикс')
+      ),
+    },
+    {
+      card: 'bm-brazil-flag',
+      text: null,
+      matches: (normalized) => normalized.includes('bropenterprise') || normalized === 'brop',
+    },
+  ];
+  static #FLAG_CARD_CLASSES = ApiManager.#ALLIANCE_FLAGS.map((flag) => flag.card);
+  static #FLAG_TEXT_CLASSES = ApiManager.#ALLIANCE_FLAGS.map((flag) => flag.text).filter(Boolean);
+  static #FLAG_TEXT_SELECTOR = ApiManager.#FLAG_TEXT_CLASSES.map((cls) => `.${cls}`).join(', ');
+
+  /** The flag for an alliance name, or null. */
+  #allianceFlagFor(text) {
     const normalized = String(text || '')
       .toLowerCase()
       .replace(/ё/g, 'е')
       .replace(/[^a-zа-я0-9]+/g, '');
-    if (!normalized) return false;
-    return (
-      normalized.includes('ruspixel') ||
-      normalized.includes('ruspixe') ||
-      normalized.includes('руспиксель') ||
-      normalized.includes('руспиксел') ||
-      normalized.includes('руспикс')
-    );
+    if (!normalized) return null;
+    return ApiManager.#ALLIANCE_FLAGS.find((flag) => flag.matches(normalized)) || null;
   }
 
-  /** Updates the pixel info window background when the painter alliance is Ruspixel.
+  /** Whether the card's text is light (a theme with light text on a dark card). The flag's
+   * washed-out layer must then be dark, whatever `data-theme` says: custom and site themes
+   * have light text without being marked dark. Read from the painter's name, the most
+   * prominent text, falling back to the card's own colour.
+   */
+  #cardHasLightText(card) {
+    const sample = card.querySelector('.selected-pixel span.inline-block') || card;
+    const color = getComputedStyle(sample).color;
+    try {
+      // Canvas resolves any CSS colour (oklch, oklab, color-mix) to sRGB.
+      this.flagToneCanvas ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
+      const context = this.flagToneCanvas.getContext('2d', { willReadFrequently: true });
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = '#000';
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+      if (a === 0) return false;
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.55;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** A theme switch in wplace's settings recolours an open card's text without touching the card,
+   * so the card's own observer never fires. Re-measure the flag tone when the theme changes. */
+  #watchThemeForFlagTone() {
+    if (this.flagThemeObserver || typeof MutationObserver === 'undefined') return;
+    let scheduled = false;
+    this.flagThemeObserver = new MutationObserver(() => {
+      if (scheduled) return;
+      scheduled = true;
+      // The new theme's colours apply on the next frame.
+      requestAnimationFrame(() => {
+        scheduled = false;
+        this.updatePixelInfoAllianceBackground();
+      });
+    });
+    const options = { attributes: true, attributeFilter: ['data-theme', 'data-game-ui', 'data-standard-ui', 'class'] };
+    this.flagThemeObserver.observe(document.documentElement, options);
+    if (document.body) this.flagThemeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-rm-theme', 'data-rm-layout-theme'] });
+  }
+
+  /** Whether a card (or something in it) currently shows an alliance flag. */
+  #hasAllianceFlag(root) {
+    return ApiManager.#FLAG_CARD_CLASSES.some((cls) => root.classList.contains(cls) || !!root.querySelector(`.${cls}`));
+  }
+
+  /** Updates the pixel info window background when the painter's alliance has a flag
+   * (Ruspixel: Russia, BROP Enterprises: Brazil).
    *
    * @since 0.87.6
   */
   updatePixelInfoAllianceBackground() {
+    this.#watchThemeForFlagTone();
     const closeButton = this.getCloseButton();
     const infoRoot = this.getPixelInfoRoot(closeButton);
     const infoCard =
@@ -784,20 +856,25 @@ export default class ApiManager {
       closeButton?.closest('.rounded-t-box') ||
       infoRoot?.querySelector('.rounded-t-box') ||
       infoRoot;
+    const clearTextFlags = () => {
+      infoRoot?.querySelectorAll(ApiManager.#FLAG_TEXT_SELECTOR).forEach((el) => {
+        el.classList.remove(...ApiManager.#FLAG_TEXT_CLASSES);
+      });
+    };
 
     if (this.templateManager?.isRuspixelFlagEnabled && !this.templateManager.isRuspixelFlagEnabled()) {
       if (infoCard) {
-        infoCard.classList.remove('bm-ruspixel-flag');
+        infoCard.classList.remove(...ApiManager.#FLAG_CARD_CLASSES);
+        delete infoCard.dataset.rmFlagTone;
       }
-      if (infoRoot) {
-        infoRoot.querySelectorAll('.bm-ruspixel-flag-text').forEach(el => el.classList.remove('bm-ruspixel-flag-text'));
-      }
+      clearTextFlags();
       return;
     }
     if (!closeButton) return;
     if (!infoRoot) return;
     if (!infoCard) return;
     // The new card shows the alliance as a plain chip `<div>` rather than a `.btn`.
+    let flag = null;
     const allianceButton = Array.from(infoRoot.querySelectorAll('button, .selected-pixel div.h-6'))
       .find(button => {
         if (button.tagName === 'BUTTON' && !button.classList.contains('btn')) return false;
@@ -807,20 +884,27 @@ export default class ApiManager {
           button.getAttribute('data-tip') || '',
           button.title || ''
         ].join(' ');
-        return this.#isRuspixelAllianceText(possibleText);
+        flag = this.#allianceFlagFor(possibleText);
+        return !!flag;
       });
-    const isRuspixel = !!allianceButton;
-    infoCard.classList.toggle('bm-ruspixel-flag', isRuspixel);
-    infoRoot.querySelectorAll('.bm-ruspixel-flag-text').forEach(el => el.classList.remove('bm-ruspixel-flag-text'));
-    if (isRuspixel) {
-      // The tricolour text is painted with `background-clip: text`, which takes over the element's
+    ApiManager.#ALLIANCE_FLAGS.forEach((candidate) => infoCard.classList.toggle(candidate.card, candidate === flag));
+    if (flag) {
+      // Measured before the flag's own rules can matter: they never set the text colour.
+      const tone = this.#cardHasLightText(infoCard) ? 'dark' : 'light';
+      if (infoCard.dataset.rmFlagTone !== tone) infoCard.dataset.rmFlagTone = tone;
+    } else if (infoCard.dataset.rmFlagTone) {
+      delete infoCard.dataset.rmFlagTone;
+    }
+    clearTextFlags();
+    if (allianceButton && flag?.text) {
+      // The flag-coloured text is painted with `background-clip: text`, which takes over the element's
       // background. On the button itself that wiped wplace's own chip/bevel look (both UIs), so the
       // label's text node is wrapped in a span that carries the effect instead. Svelte keeps updating
       // the same text node, so a reused panel just shows the new name in an unstyled span.
       let label = allianceButton.querySelector(':scope > span[data-rm-alliance-label]');
       if (!label) {
         const textNode = Array.from(allianceButton.childNodes)
-          .find(node => node.nodeType === Node.TEXT_NODE && this.#isRuspixelAllianceText(node.textContent || ''));
+          .find(node => node.nodeType === Node.TEXT_NODE && !!this.#allianceFlagFor(node.textContent || ''));
         if (textNode) {
           label = document.createElement('span');
           label.dataset.rmAllianceLabel = '1';
@@ -828,7 +912,7 @@ export default class ApiManager {
           label.appendChild(textNode);
         }
       }
-      (label || allianceButton).classList.add('bm-ruspixel-flag-text');
+      (label || allianceButton).classList.add(flag.text);
     }
   }
 
@@ -881,7 +965,7 @@ export default class ApiManager {
         }
         // The alliance chip can also arrive late, so keep the Ruspixel flag in sync here too.
         // The card tint is layered over the flag background, so it is re-applied when the flag flips.
-        const hasFlag = () => root.classList.contains('bm-ruspixel-flag') || !!root.querySelector('.bm-ruspixel-flag');
+        const hasFlag = () => this.#hasAllianceFlag(root);
         const flagBefore = hasFlag();
         this.updatePixelInfoAllianceBackground();
         const flagChanged = hasFlag() !== flagBefore;

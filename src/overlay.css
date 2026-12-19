@@ -592,6 +592,8 @@
 #bm-text-template-window::before,
 #bm-flag-template-window::before,
 #bm-remote-template-window::before,
+#bm-bot-update-window::before,
+#bm-remote-move-window::before,
 .bm-template-position-joystick::before {
   content: "";
   position: absolute;
@@ -616,6 +618,8 @@
 #bm-text-template-window > *,
 #bm-flag-template-window > *,
 #bm-remote-template-window > *,
+#bm-bot-update-window > *,
+#bm-remote-move-window > *,
 #bm-custom-theme-window > *,
 #rm-pixel-effects-window > *,
 .bm-template-position-joystick > * {
@@ -628,6 +632,8 @@
 #bm-text-template-window,
 #bm-flag-template-window,
 #bm-remote-template-window,
+#bm-bot-update-window,
+#bm-remote-move-window,
 #bm-custom-theme-window,
 #rm-pixel-effects-window,
 .bm-template-position-joystick {
@@ -816,6 +822,96 @@ body[data-rm-theme="halloween"] .bg-base-content\/10 {
     linear-gradient(180deg, rgba(240, 245, 255, 0.12) 0% 33.33%, rgba(0, 57, 166, 0.28) 33.33% 66.66%, rgba(213, 43, 30, 0.28) 66.66% 100%),
     linear-gradient(0deg, rgba(14, 19, 29, 0.94), rgba(14, 19, 29, 0.94)) !important;
   background-clip: padding-box !important;
+}
+
+/* BROP Enterprises: the Brazilian flag, as the Ruspixel rules above do for Russia. The flag is an
+ * SVG washed out by a plain layer on top, so the card text stays readable. */
+.bm-brazil-flag {
+  background-color: rgba(255, 255, 255, 1);
+  background-image: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
+  background-size: 100% 100%, contain, 100% 100%;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+:root[data-theme="dark"] .bm-brazil-flag,
+:root > body[data-rm-theme="halloween"] .bm-brazil-flag {
+  background-color: rgba(18, 24, 36, 0.95);
+  background-image: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
+  border: 1px solid rgba(240, 245, 255, 0.16);
+  background-size: 100% 100%, contain, 100% 100%;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+:root[data-game-ui] .game-panel-surface.bm-brazil-flag {
+  background: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b) !important;
+  background-clip: padding-box !important;
+  background-size: 100% 100%, contain, 100% 100% !important;
+  background-position: center !important;
+  background-repeat: no-repeat !important;
+}
+:root[data-game-ui]:not([data-standard-ui]) .game-panel-surface.bm-brazil-flag {
+  border-color: var(--pixel-ink) !important;
+}
+:root[data-game-ui][data-theme="dark"] .game-panel-surface.bm-brazil-flag,
+:root[data-game-ui] > body[data-rm-theme="halloween"] .game-panel-surface.bm-brazil-flag {
+  background: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b) !important;
+  background-clip: padding-box !important;
+  background-size: 100% 100%, contain, 100% 100% !important;
+  background-position: center !important;
+  background-repeat: no-repeat !important;
+}
+
+/* The flag's tone follows the card's text colour (data-rm-flag-tone, set in apiManager), not
+ * data-theme: custom and site themes can have light text without being marked dark, and the light
+ * wash then left pale text on a pale flag. These come last and outrank the theme-based rules. */
+:root:root .bm-ruspixel-flag[data-rm-flag-tone="light"] {
+  background-color: rgba(255, 255, 255, 1);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.9) 0% 33.33%, rgba(0, 57, 166, 0.24) 33.33% 66.66%, rgba(213, 43, 30, 0.24) 66.66% 100%), linear-gradient(0deg, rgba(255, 255, 255, 0.975), rgba(255, 255, 255, 0.975));
+}
+:root:root[data-game-ui] .game-panel-surface.bm-ruspixel-flag[data-rm-flag-tone="light"] {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9) 0% 33.33%, rgba(0, 57, 166, 0.24) 33.33% 66.66%, rgba(213, 43, 30, 0.24) 66.66% 100%), linear-gradient(0deg, rgba(255, 255, 255, 0.975), rgba(255, 255, 255, 0.975)) !important;
+  background-size: 100% 100% !important;
+  background-clip: padding-box !important;
+}
+:root:root .bm-ruspixel-flag[data-rm-flag-tone="dark"] {
+  background-color: rgba(18, 24, 36, 0.95);
+  background-image: linear-gradient(180deg, rgba(240, 245, 255, 0.12) 0% 33.33%, rgba(0, 57, 166, 0.28) 33.33% 66.66%, rgba(213, 43, 30, 0.28) 66.66% 100%), linear-gradient(0deg, rgba(14, 19, 29, 0.94), rgba(14, 19, 29, 0.94));
+}
+:root:root[data-game-ui] .game-panel-surface.bm-ruspixel-flag[data-rm-flag-tone="dark"] {
+  background: linear-gradient(180deg, rgba(240, 245, 255, 0.12) 0% 33.33%, rgba(0, 57, 166, 0.28) 33.33% 66.66%, rgba(213, 43, 30, 0.28) 66.66% 100%), linear-gradient(0deg, rgba(14, 19, 29, 0.94), rgba(14, 19, 29, 0.94)) !important;
+  background-size: 100% 100% !important;
+  background-clip: padding-box !important;
+}
+:root:root .bm-brazil-flag[data-rm-flag-tone="light"] {
+  background-color: rgba(255, 255, 255, 1);
+  background-image: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
+  background-size: 100% 100%, contain, 100% 100%;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+:root:root[data-game-ui] .game-panel-surface.bm-brazil-flag[data-rm-flag-tone="light"] {
+  background: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b) !important;
+  background-clip: padding-box !important;
+  background-size: 100% 100%, contain, 100% 100% !important;
+  background-position: center !important;
+  background-repeat: no-repeat !important;
+}
+:root:root .bm-brazil-flag[data-rm-flag-tone="dark"] {
+  background-color: rgba(18, 24, 36, 0.95);
+  background-image: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
+  background-size: 100% 100%, contain, 100% 100%;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+:root:root[data-game-ui] .game-panel-surface.bm-brazil-flag[data-rm-flag-tone="dark"] {
+  background: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b) !important;
+  background-clip: padding-box !important;
+  background-size: 100% 100%, contain, 100% 100% !important;
+  background-position: center !important;
+  background-repeat: no-repeat !important;
+}
+.bm-ruspixel-flag[data-rm-flag-tone="dark"] .bm-ruspixel-flag-text {
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.65);
 }
 
 /* Smooth transitions for minimize/maximize functionality */
@@ -1327,6 +1423,8 @@ input[type="file"][id*="template"] {
 #bm-text-template-window button,
 #bm-flag-template-window button,
 #bm-remote-template-window button,
+#bm-bot-update-window button,
+#bm-remote-move-window button,
 #bm-custom-theme-window button,
 #rm-pixel-effects-window button,
 .bm-template-position-joystick button {
@@ -1401,9 +1499,13 @@ input[type="file"][id*="template"] {
 #bm-flag-template-window button:hover,
 #bm-flag-template-window button:focus-visible,
 #bm-remote-template-window button:hover,
+#bm-bot-update-window button:hover,
+#bm-remote-move-window button:hover,
 #bm-custom-theme-window button:hover,
 #rm-pixel-effects-window button:hover,
 #bm-remote-template-window button:focus-visible,
+#bm-bot-update-window button:focus-visible,
+#bm-remote-move-window button:focus-visible,
 #bm-custom-theme-window button:focus-visible,
 #rm-pixel-effects-window button:focus-visible,
 .bm-template-position-joystick button:hover,
@@ -1422,9 +1524,13 @@ input[type="file"][id*="template"] {
 #bm-flag-template-window button:active,
 #bm-flag-template-window button:disabled,
 #bm-remote-template-window button:active,
+#bm-bot-update-window button:active,
+#bm-remote-move-window button:active,
 #bm-custom-theme-window button:active,
 #rm-pixel-effects-window button:active,
 #bm-remote-template-window button:disabled,
+#bm-bot-update-window button:disabled,
+#bm-remote-move-window button:disabled,
 #bm-custom-theme-window button:disabled,
 #rm-pixel-effects-window button:disabled,
 .bm-template-position-joystick button:active,
@@ -2426,6 +2532,8 @@ span.bm-templatename:hover, a.bm-templatename:focus {
 #bm-text-template-window,
 #bm-flag-template-window,
 #bm-remote-template-window,
+#bm-bot-update-window,
+#bm-remote-move-window,
 #bm-custom-theme-window,
 #rm-pixel-effects-window {
   position: fixed;
@@ -2468,6 +2576,8 @@ span.bm-templatename:hover, a.bm-templatename:focus {
 #bm-text-template-window .bm-text-template-window-close,
 #bm-flag-template-window .bm-text-template-window-close,
 #bm-remote-template-window .bm-text-template-window-close,
+#bm-bot-update-window .bm-text-template-window-close,
+#bm-remote-move-window .bm-text-template-window-close,
 #bm-custom-theme-window .bm-text-template-window-close,
 #rm-pixel-effects-window .bm-text-template-window-close,
 .bm-text-template-window-close {
@@ -2747,6 +2857,8 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   #bm-text-template-window,
   #bm-flag-template-window,
   #bm-remote-template-window,
+  #bm-bot-update-window,
+  #bm-remote-move-window,
   #bm-custom-theme-window,
   #rm-pixel-effects-window {
     right: 8px !important;
@@ -2884,7 +2996,7 @@ span.bm-templatename:hover, a.bm-templatename:focus {
  * shadow on panels, ink-framed inset fields and its pixel display font on headings. Colours come
  * from the tokens above; only shapes are set here. Floating windows sit outside #bm-overlay, so
  * this keys off `data-rm-layout-theme` on <html> (set by applyLayoutTheme in main.js). */
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) {
   border-width: 3px;
   border-color: var(--pixel-ink);
   border-radius: 0;
@@ -2892,28 +3004,28 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(*, *::before, *::after) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(*, *::before, *::after) {
   border-radius: 0 !important;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) button {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) button {
   border-color: var(--pixel-button-frame);
 }
 /* Fields. Many carry inline border/background styles (userSettings.js, main.js), hence !important. */
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea) {
   border: 2px solid var(--pixel-ink) !important;
   background-color: var(--color-base-100) !important;
   color: var(--color-base-content) !important;
   box-shadow: inset 2px 2px 0 var(--pixel-field-shade) !important;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea):focus-visible {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea):focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 1px;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(input, textarea)::placeholder {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(input, textarea)::placeholder {
   color: var(--pixel-placeholder);
 }
 /* wplace's pixel checkbox/radio: an ink-framed inset well that fills with the primary colour. */
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]) {
   appearance: none;
   -webkit-appearance: none;
   flex-shrink: 0;
@@ -2927,25 +3039,25 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   image-rendering: pixelated;
   cursor: pointer;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:is(:checked, :indeterminate) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:is(:checked, :indeterminate) {
   background-color: var(--color-primary);
   box-shadow: inset 2px 2px 0 var(--pixel-primary-shade);
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:checked {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='white' d='M1 3h1v2H1zM2 4h1v2H2zM3 5h1v2H3zM4 4h1v2H4zM5 3h1v2H5zM6 2h1v2H6z'/%3E%3C/svg%3E");
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='white' d='M1 3h1v2H1zM2 4h1v2H2zM3 5h1v2H3zM4 4h1v2H4zM5 3h1v2H5zM6 2h1v2H6z'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:indeterminate {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='white' d='M2 3h4v2H2z'/%3E%3C/svg%3E");
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:indeterminate {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='white' d='M2 3h4v2H2z'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="radio"]:checked {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="radio"]:checked {
   background-color: var(--color-primary);
   box-shadow: inset 0 0 0 2px var(--color-base-100);
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]):disabled {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]):disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]):focus-visible {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]):focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 1px;
 }
@@ -2976,7 +3088,7 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   border: 0;
   border-top: 2px solid var(--pixel-ink);
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) hr {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) hr {
   border-color: var(--pixel-button-frame);
 }
 :root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] #bm-bar-drag {
@@ -2991,14 +3103,14 @@ span.bm-templatename:hover, a.bm-templatename:focus {
 /* wplace's pixel font throughout (it has Cyrillic). A custom UI font (theme editor -> Font) takes
  * precedence. Set on the windows and inherited; form controls don't inherit fonts by default, so
  * they're told to, at zero specificity so rules that pick a monospace font still win. */
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font]) :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font]) :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) {
   font-family: var(--font-pixel);
   letter-spacing: 0.02em;
 }
-:where(:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font])) :where(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :where(button, input, select, textarea) {
+:where(:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font])) :where(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :where(button, input, select, textarea) {
   font-family: inherit;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font]) :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(h1, h2, h3) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font]) :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(h1, h2, h3) {
   font-family: var(--font-pixel-display, var(--font-pixel));
   color: var(--pixel-title);
 }
@@ -3340,6 +3452,8 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   #bm-text-template-window,
   #bm-flag-template-window,
   #bm-remote-template-window,
+  #bm-bot-update-window,
+  #bm-remote-move-window,
   #bm-custom-theme-window,
   #rm-pixel-effects-window {
     max-height: 86dvh;
@@ -3570,4 +3684,68 @@ span.font-flag[data-rm-owned-flag] {
   box-shadow:
     0 0 0 1px rgb(74 222 128 / 0.85),
     0 0 6px 1px rgb(34 197 94 / 0.45);
+}
+
+/* "Update in bot" in the positioning panel, and the account line it shares with Settings. */
+.bm-bot-position-section {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-top: 1px solid var(--bm-border);
+  padding-top: 4px;
+}
+.bm-bot-account-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 10px;
+}
+.bm-bot-account-user {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bm-muted);
+}
+.bm-bot-account-line button,
+.bm-bot-position-section > button {
+  border: 1px solid var(--bm-border-strong);
+  border-radius: 6px;
+  background: var(--bm-subtle-bg);
+  color: var(--bm-fg);
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 3px 5px;
+  cursor: pointer;
+}
+.bm-bot-position-section > button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.bm-bot-position-name {
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--bm-border-strong);
+  border-radius: 6px;
+  background: var(--bm-subtle-bg);
+  color: var(--bm-fg);
+  font-size: 10px;
+  padding: 3px 5px;
+}
+.bm-bot-position-status {
+  font-size: 9px;
+  color: var(--bm-muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bm-bot-position-status:empty {
+  display: none;
+}
+.bm-bot-position-status.bm-bot-position-ok {
+  color: #3fae5a;
+}
+.bm-bot-position-status.bm-bot-position-error {
+  color: #e0574f;
 }

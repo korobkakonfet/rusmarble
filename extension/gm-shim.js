@@ -84,11 +84,37 @@
     info: __GM_INFO__,
   };
 
+  // Request bodies cross two JSON hops (CustomEvent detail, runtime message), so binary data
+  // travels as base64 and background.js turns it back into bytes.
+  const bytesToB64 = (bytes) => {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  };
   const GM_xmlhttpRequest = (details) => {
     const id = ++seq;
     const { onload, onerror, ontimeout, onabort, onprogress, onreadystatechange, ...args } = details || {};
     pending.set(id, { handlers: { onload, onerror, ontimeout, onabort }, responseType: args.responseType, resolve() {}, reject() {} });
-    send({ id, op: 'xhr', args });
+    const data = args.data;
+    if (data instanceof Blob) {
+      delete args.data;
+      data.arrayBuffer().then((buffer) => {
+        if (!pending.has(id)) return; // aborted meanwhile
+        send({ id, op: 'xhr', args: { ...args, dataB64: bytesToB64(new Uint8Array(buffer)) } });
+      }, (error) => {
+        const p = pending.get(id);
+        pending.delete(id);
+        p?.handlers.onerror?.({ status: 0, responseText: '', response: null, error: String(error?.message || error) });
+      });
+    } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      delete args.data;
+      send({ id, op: 'xhr', args: { ...args, dataB64: bytesToB64(bytes) } });
+    } else {
+      send({ id, op: 'xhr', args });
+    }
     return {
       abort() {
         const p = pending.get(id);

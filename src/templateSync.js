@@ -216,6 +216,15 @@ export function createTemplateSync({
     }
     return changed;
   };
+  /** Whether the user detached a local copy from this server template (moved it away from the
+   * server's position). Such a copy stands in for the template in stream syncs. */
+  const hasDetachedCopy = (templateName, remoteStream) => {
+    const stream = normalizeRemoteStream(remoteStream);
+    return (templateManager.templatesArray ?? []).some((template) => {
+      const detached = template?.storageKey ? templateManager.templatesJSON?.templates?.[template.storageKey]?.remoteDetached : null;
+      return !!detached && detached.name === templateName && normalizeRemoteStream(detached.stream) === stream;
+    });
+  };
   const findRemoteTemplateByIdentity = (templateName, remoteStream) => (
     (templateManager.templatesArray ?? []).find((template) => isSameRemoteTemplate(template, templateName, remoteStream))
   );
@@ -334,6 +343,9 @@ export function createTemplateSync({
         : null;
       if (template.isRemote === true || store?.remote === true) return false;
       if (store?.timeArchiveMeta) return false;
+      // Detached on purpose (moved away from the server's position): never re-track it under
+      // that name. Created in the bot afterwards under another name, it is adopted as that one.
+      if (store?.remoteDetached && store.remoteDetached.name === (template.displayName ?? store?.name)) return false;
       return true;
     });
     if (localCandidates.length === 0) return 0;
@@ -782,6 +794,7 @@ export function createTemplateSync({
           // Same decision as the import itself: only a new image or position is an update.
           // Anything else that moved updated_at is applied here, without a download.
           const state = existingTemplate ? getLocalSyncState(templateName, remoteStream, entryMeta) : null;
+          if (!existingTemplate && hasDetachedCopy(templateName, remoteStream)) { continue; }
           if (state?.upToDate) {
             if (state.metadataOnly) {
               for (const template of state.matchingRemoteTemplates) {
@@ -995,6 +1008,27 @@ export function createTemplateSync({
       if (!(t.isRemote === true || store?.remote === true)) return false;
       return getRemoteTemplateStream(t, store) === normalizedStream;
     });
+    // A copy the user detached from this server template (moved it locally) stands in for it:
+    // the stream sync must not download the server's copy again next to it. Adding the
+    // template by name again is explicit, and goes through the forced path, which re-tracks it.
+    if (!matchingRemoteTemplates.length) {
+      const detachedCopy = matchingTemplates.find((t) => {
+        const detached = t.storageKey ? templateManager.templatesJSON?.templates?.[t.storageKey]?.remoteDetached : null;
+        return !!detached
+          && detached.name === trimmedName
+          && normalizeRemoteStream(detached.stream) === normalizedStream;
+      });
+      if (detachedCopy) {
+        return {
+          matchingTemplates,
+          matchingRemoteTemplates,
+          preferredTemplate: detachedCopy,
+          upToDate: true,
+          metadataOnly: false,
+          reasons: { detached: true },
+        };
+      }
+    }
     const preferredTemplate =
       matchingRemoteTemplates.find(t => t.enabled) ??
       matchingRemoteTemplates[0] ??

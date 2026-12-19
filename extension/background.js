@@ -9,6 +9,14 @@ const toB64 = (buf) => {
   return btoa(bin);
 };
 
+// Binary request bodies arrive base64-encoded (see gm-shim.js).
+const fromB64 = (text) => {
+  const bin = atob(text);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+};
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type !== 'xhr') return false;
   (async () => {
@@ -19,7 +27,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const res = await fetch(msg.url, {
         method: msg.method || 'GET',
         headers: msg.headers || {},
-        body: msg.data ?? undefined,
+        body: msg.dataB64 ? fromB64(msg.dataB64) : (msg.data ?? undefined),
         credentials: msg.anonymous ? 'omit' : 'include',
         signal: ctrl.signal,
       });

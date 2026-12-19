@@ -29,6 +29,8 @@ import { applyWidePalette } from './utils.js';
  * @param {object} deps.themeList - Available theme list.
  * @param {() => void} deps.openCustomThemeEditor - Opens the custom theme editor window.
  * @param {() => void} deps.openPixelEffectsEditor - Opens the "My pixel effects" window.
+ * @param {() => void} deps.openBotAccount - Opens the Telegram/Discord bot window (sign-in, "Update in bot").
+ * @param {() => {element: HTMLElement}} deps.createBotAccountLine - The signed-in account with Sign in / Sign out.
  * @param {string} deps.outputStatusId - Element id for the status output.
  * @returns {import('./Overlay.js').default} Overlay builder instance for chaining.
  */
@@ -58,6 +60,8 @@ export function buildUserSettingsSection({
   themeList,
   openCustomThemeEditor,
   openPixelEffectsEditor,
+  openBotAccount,
+  createBotAccountLine,
   outputStatusId,
   t,
 }) {
@@ -177,6 +181,18 @@ export function buildUserSettingsSection({
             button.addEventListener('click', () => { openPixelEffectsEditor?.(); });
           }).buildElement()
         .buildElement()
+        .addDiv({'className': 'bm-setting-row', 'style': 'align-items: center; gap: 6px;'})
+          .addSpan({'textContent': t('settings.botAccount.label')}).buildElement()
+          .addButton({'textContent': t('settings.botAccount.open')}, (instance, button) => {
+            button.title = t('settings.botAccount.title');
+            button.addEventListener('click', () => { openBotAccount?.(); });
+          }).buildElement()
+        .buildElement()
+        .addDiv({'className': 'bm-setting-row', 'style': 'align-items: center; gap: 6px;'}, (instance, row) => {
+          const line = createBotAccountLine?.();
+          if (line) row.appendChild(line.element);
+          else row.style.display = 'none';
+        }).buildElement()
         .addCheckbox({'id': 'bm-theme-override-enabled', 'textContent': t('settings.themeOverride.label'), 'checked': templateManager.isThemeOverridden()}, (instance, label, checkbox) => {
           checkbox.addEventListener('change', async () => {
             await templateManager.setThemeOverridden(checkbox.checked);

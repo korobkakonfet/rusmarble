@@ -452,5 +452,17 @@
   "bm-button-colors-only-unlocked-paid": "bm-7e",
   "bm-button-colors-only-paid": "bm-7f",
   "bm-archive-option": "bm-7y",
-  "bm-gpu-overlay-enabled": "bm-7A"
+  "bm-gpu-overlay-enabled": "bm-7A",
+  "bm-remote-move-window": "bm-7B",
+  "bm-bot-update-window": "bm-7C",
+  "bm-bot-update-mode": "bm-7H",
+  "bm-brazil-flag-text": "bm-7I",
+  "bm-brazil-flag": "bm-7K",
+  "bm-bot-position-section": "bm-7L",
+  "bm-bot-position-status": "bm-7M",
+  "bm-bot-position-error": "bm-7N",
+  "bm-bot-position-name": "bm-7O",
+  "bm-bot-account-line": "bm-7P",
+  "bm-bot-account-user": "bm-7R",
+  "bm-bot-position-ok": "bm-7S"
 }
