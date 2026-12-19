@@ -354,6 +354,12 @@ export default class TemplateManager {
     // erase pixels against these instead of re-requesting the tile URL, which the browser cache
     // and wplace's own service worker both answer with a stale copy.
     this._latestTileBlobs = new Map();
+    // "0000,0000" -> n, bumped when a tile's progress is thrown away (clearTileProgress). A scan
+    // that started before the bump finishes with the old template list and must not be stored.
+    this._tileProgressEpochs = new Map();
+    this._tileRecountPending = new Set();
+    this._tileRecountTimer = null;
+    this._tileRecountRunning = false;
     // Bumped whenever any tile PNG arrives. Templates with erase pixels are rendered against live
     // canvas state, so this is the only thing that can tell their cached render apart.
     this._tileBlobEpoch = 0;
@@ -1121,6 +1127,7 @@ export default class TemplateManager {
 
     const involvedTemplates = this.getInvolvedTemplates(tileCoords);
     if (involvedTemplates.length === 0) return;
+    const progressEpoch = this._tileProgressEpochs.get(tileCoordsPadded) ?? 0;
 
     const currentMemorySavingMode = this.isMemorySavingModeOn();
     const templatesTilesToHandle = involvedTemplates.flatMap((template) => {
@@ -1178,7 +1185,7 @@ export default class TemplateManager {
         return null;
       });
       if (batched) {
-        this._finishTileProgress(tileCoordsPadded, templateCount, batched, enabledTemplateCount);
+        this._finishTileProgress(tileCoordsPadded, templateCount, batched, enabledTemplateCount, progressEpoch);
         return tileBlob;
       }
     }
@@ -1313,7 +1320,8 @@ export default class TemplateManager {
       tileCoordsPadded,
       templateCount,
       { paintedCount, wrongCount, requiredCount, paletteStats, templateStats },
-      enabledTemplateCount
+      enabledTemplateCount,
+      progressEpoch
     );
 
     return tileBlob;
@@ -1432,7 +1440,11 @@ export default class TemplateManager {
   /** Records a tile's counted stats and refreshes the status line / progress UI.
    * Shared by the worker and main-thread counting paths.
    */
-  _finishTileProgress(tileCoordsPadded, templateCount, stats, enabledTemplateCount) {
+  _finishTileProgress(tileCoordsPadded, templateCount, stats, enabledTemplateCount, progressEpoch = null) {
+    // The tile's progress was cleared while this scan ran (a template on it was added, removed,
+    // moved or toggled): these counts are for the old template list. The recount queued by
+    // clearTileProgress stores the right ones.
+    if (progressEpoch !== null && (this._tileProgressEpochs.get(tileCoordsPadded) ?? 0) !== progressEpoch) return;
     if (templateCount === 0) {
       if (this.tileProgress.has(tileCoordsPadded)) {
         this._deleteTileProgress(tileCoordsPadded);
@@ -4843,12 +4855,50 @@ export default class TemplateManager {
     this._progress.delete(key);
   }
 
+  /** Recounts the tiles clearTileProgress emptied, from the page's last copy of each (tiles not
+   * kept there are counted when the page loads them). Coalesced: enabling a set of templates
+   * clears the same tiles many times over. */
+  _scheduleTileRecount(delayMs = 200) {
+    if (this._tileRecountTimer || !this._tileRecountPending.size) return;
+    this._tileRecountTimer = setTimeout(async () => {
+      this._tileRecountTimer = null;
+      if (this._tileRecountRunning) { this._scheduleTileRecount(delayMs); return; }
+      const prefixes = [...this._tileRecountPending];
+      this._tileRecountPending.clear();
+      this._tileRecountRunning = true;
+      try {
+        for (const prefix of prefixes) {
+          const latest = this._latestTileBlobs.get(prefix);
+          if (!latest?.blob) continue;
+          const [x, y] = prefix.split(',').map(Number);
+          if (!Number.isInteger(x) || !Number.isInteger(y)) continue;
+          try {
+            await this.countTemplateStatus(latest.blob, [x, y]);
+          } catch (error) {
+            consoleWarn('Tile progress recount failed:', prefix, error);
+          }
+        }
+      } finally {
+        this._tileRecountRunning = false;
+        if (this._tileRecountPending.size) this._scheduleTileRecount(delayMs);
+      }
+    }, delayMs);
+  }
+
   clearTileProgress(template) {
-    // may improve: only delete those tiles that are no longer involved in other templates
-    template.tilePrefixes.forEach(prefix => {
+    // A tile's progress holds every template on it, so deleting it also dropped the other
+    // templates' pixels there. Nothing re-counted them until the page fetched the tile again,
+    // which MapLibre does not do for tiles it already has: the jump to the next pixel then found nothing to
+    // paint on a template sharing tiles with one that was just added, synced, deleted, moved or
+    // toggled. Recount those tiles from the page's last copy instead.
+    const prefixes = new Set(template?.tilePrefixes ?? []);
+    for (const key of template?.getChunkKeys?.() ?? []) prefixes.add(key.split(',').slice(0, 2).join(','));
+    prefixes.forEach(prefix => {
       this._deleteTileProgress(prefix);
-      // this.tileOverlay.delete(prefix);
+      this._tileProgressEpochs.set(prefix, (this._tileProgressEpochs.get(prefix) ?? 0) + 1);
+      this._tileRecountPending.add(prefix);
     });
+    this._scheduleTileRecount();
     // should not be needed if color filter list (that calls getOverallPerColorProgress) is called after this. But just in case
     this.completedColorsBitmapLo = 0;
     this.completedColorsBitmapHi = 0;

@@ -8161,6 +8161,7 @@ const applyLayoutLanguage = (value = null) => {
   );
   setCheckboxLabelText('bm-template-list-remaining', t('settings.showRemainingCount'));
   setCheckboxLabelText('bm-ruspixel-flag-enabled', t('settings.ruspixelFlag'));
+  setCheckboxLabelText('bm-keep-deleted-remote', t('settings.keepDeletedRemote'));
   setCheckboxLabelText('bm-auto-sync-templates', t('settings.autoUpdateTemplates'));
   setCheckboxLabelText('bm-only-current-color-enabled', t('settings.showCurrentColorOnly'));
   setCheckboxLabelText('bm-checkbox-colors-unlocked', t('settings.hideLockedColors'));
@@ -9466,78 +9467,34 @@ async function buildOverlayMain() {
     }
     return true;
   };
-  /** Asks how to move a remote template: in the bot for everyone, or only here (detached).
-   * @returns {Promise<'bot'|'detach'|null>}
+  /** Makes a local template the remote copy of a bot template it was just uploaded as, so it
+   * syncs from now on. Marked as added by name: the server only lists it once it has pulled it
+   * from the bot, and until then the sync must not take it for a deleted one. The update time is
+   * left unknown, so the next sync fetches the bot's own image (the same pixels, palette-snapped).
    * @since 0.87.164
    */
-  const promptRemoteMoveChoice = (templateName) => new Promise((resolve) => {
-    const panel = document.createElement('section');
-    panel.id = 'bm-remote-move-window';
-    panel.className = 'bm-text-template-window';
-    panel.style.width = '360px';
-    panel.style.minWidth = '300px';
-    panel.style.right = '20px';
-    panel.style.bottom = '20px';
-    const head = document.createElement('div');
-    head.className = 'bm-text-template-window-head';
-    const title = document.createElement('span');
-    title.className = 'bm-text-template-window-title';
-    title.textContent = t('templates.remoteMove.title');
-    head.appendChild(title);
-    panel.appendChild(head);
-    const body = document.createElement('div');
-    body.className = 'bm-text-template-window-body';
-    const text = document.createElement('div');
-    text.className = 'bm-text-template-window-meta';
-    text.style.whiteSpace = 'pre-line';
-    text.textContent = t('templates.remoteMove.body', { name: templateName });
-    body.appendChild(text);
-    const actions = document.createElement('div');
-    actions.className = 'bm-text-template-window-actions';
-    actions.style.flexWrap = 'wrap';
-    const makeButton = (label, value) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = label;
-      button.addEventListener('click', () => close(value));
-      actions.appendChild(button);
-      return button;
+  const attachRemoteTemplate = (template, name, coords) => {
+    if (!template || !name) return false;
+    const templateStore = templateManager.templatesJSON?.templates?.[template.storageKey] ?? null;
+    const remoteCoords = normalizeTilePixelCoords(coords);
+    const values = {
+      remoteName: name,
+      remoteManual: true,
+      remoteStream: DEFAULT_REMOTE_TEMPLATE_STREAM,
+      remoteCoords,
+      remoteUpdatedAt: null,
+      remoteImageUpdatedAt: null,
+      remoteFlagsCheckedAt: null,
+      remoteFlagsAppliedAt: null,
     };
-    makeButton(t('dialog.common.cancel'), null);
-    makeButton(t('templates.remoteMove.detach'), 'detach');
-    const botButton = makeButton(t('templates.remoteMove.bot'), 'bot');
-    body.appendChild(actions);
-    panel.appendChild(body);
-    let detachDrag = null;
-    const onKey = (event) => { if (event.key === 'Escape') { event.preventDefault(); close(null); } };
-    function close(value) {
-      detachDrag?.();
-      window.removeEventListener('keydown', onKey, true);
-      panel.remove();
-      resolve(value);
+    template.isRemote = true;
+    Object.assign(template, values);
+    if (templateStore) {
+      templateStore.remote = true;
+      Object.assign(templateStore, values);
+      delete templateStore.remoteDetached;
     }
-    detachDrag = makePanelDraggable(head, panel);
-    document.body.appendChild(panel);
-    registerFloatingPanel(panel);
-    applyOverlayVarsToFloatingElement(panel);
-    window.addEventListener('keydown', onKey, true);
-    botButton.focus();
-  });
-  /** Opens "Update in bot" for a template: its position (and optionally image) replace the
-   * bot's. For a remote template the change comes back through the next sync.
-   * @since 0.87.164
-   */
-  const openBotUpdateForTemplate = (template, { targetCoords = null, mode = null, note = '' } = {}) => {
-    const templateStore = templateManager.templatesJSON?.templates?.[template?.storageKey] ?? {};
-    const isRemote = isTemplateRemote(template);
-    return botAccount.openUpdateDialog({
-      templateName: template?.remoteName || templateStore.remoteName || templateStore.remoteDetached?.name || template?.displayName || '',
-      coords: targetCoords ?? template?.coords,
-      // A remote template's image is the bot's own; sending it back is only a position change.
-      mode: mode ?? (isRemote ? 'position' : 'image'),
-      getLocalImage: async () => (await createTemplateImageBlob(template)).blob,
-      note,
-    });
+    return true;
   };
   /** Settings → bot account: sign in, then pick any template to update in the bot. */
   const openBotAccountFromSettings = () => {
@@ -9741,7 +9698,7 @@ async function buildOverlayMain() {
     const botSection = botAccount.createPositionSection({
       getTarget: () => {
         const template = getActivePositionTemplate();
-        if (!template || !templatePositionPreviewCoords || getTemplateTimeArchiveMeta(template)) return null;
+        if (!template || !templatePositionPreviewCoords) return null;
         const templateStore = templateManager.templatesJSON?.templates?.[template.storageKey] ?? {};
         if (isTemplateRemote(template)) {
           return {
@@ -9910,6 +9867,13 @@ async function buildOverlayMain() {
     } else if (botTemplate?.name) {
       template.displayName = botTemplate.name;
       if (templateStore) templateStore.name = botTemplate.name;
+      attachRemoteTemplate(template, botTemplate.name, coords);
+      // An archive snapshot uploaded to the bot is a fixed image there: here it becomes an
+      // ordinary synced template, no longer re-dated from the archive.
+      if (getTemplateTimeArchiveMeta(template)) {
+        template.timeArchiveMeta = null;
+        if (templateStore) delete templateStore.timeArchiveMeta;
+      }
     }
     await templateManager.storeTemplates();
     buildTemplateFilterList();
@@ -9919,7 +9883,7 @@ async function buildOverlayMain() {
     }
     overlayMain.handleDisplayStatus(kind === 'moved'
       ? t('templates.remoteMove.botDone', { name: template.displayName, coords: coords.join(', ') })
-      : t('bot.position.created', { name: botTemplate?.name ?? template.displayName }));
+      : t(kind === 'replaced' ? 'bot.position.updatedExisting' : 'bot.position.created', { name: botTemplate?.name ?? template.displayName }));
   };
   const getActivePositionTemplate = () => {
     if (!templatePositionEditStorageKey) return null;
@@ -10290,48 +10254,9 @@ async function buildOverlayMain() {
     }
     const unchanged = normalizeTilePixelCoords(template.coords)?.join(',') === normalizeTilePixelCoords(targetCoords)?.join(',');
     if (isTemplateRemote(template) && !unchanged) {
-      // The server would put a moved remote template straight back. Either the move goes to the
-      // bot too (for everyone, when the user may change it there) or the template stops syncing.
-      const choice = await promptRemoteMoveChoice(templateName);
-      if (choice === 'detach') {
-        detachRemoteTemplate(template);
-      } else if (choice === 'bot') {
-        const result = await openBotUpdateForTemplate(template, {
-          targetCoords,
-          mode: 'position',
-          note: t('templates.remoteMove.botNote'),
-        });
-        if (!result) {
-          buildTemplateFilterList();
-          overlayMain.handleDisplayStatus(t('templates.remoteMove.canceled', { name: templateName }));
-          return;
-        }
-        const remoteName = template.remoteName || templateName;
-        if (String(result.template?.name ?? '').toLowerCase() !== String(remoteName).toLowerCase()) {
-          // Another template was changed in the bot; this one stays where the server has it.
-          buildTemplateFilterList();
-          overlayMain.handleDisplayStatus(t('templates.remoteMove.otherUpdated', { name: result.template?.name ?? '' }));
-          return;
-        }
-        const moved = await moveTemplateToCoords(template, targetCoords, { allowRemote: true });
-        if (moved.ok && moved.moved) {
-          // The server's position is now this one: the next sync must not move it back.
-          const nextCoords = normalizeTilePixelCoords(targetCoords);
-          template.remoteCoords = nextCoords;
-          const templateStore = templateManager.templatesJSON?.templates?.[template.storageKey];
-          if (templateStore) templateStore.remoteCoords = nextCoords;
-          await templateManager.storeTemplates();
-        }
-        buildTemplateFilterList();
-        overlayMain.handleDisplayStatus(moved.ok
-          ? t('templates.remoteMove.botDone', { name: templateName, coords: targetCoords.join(', ') })
-          : (moved.message || 'Failed to reposition template.'));
-        return;
-      } else {
-        buildTemplateFilterList();
-        overlayMain.handleDisplayStatus(t('templates.remoteMove.canceled', { name: templateName }));
-        return;
-      }
+      // Apply moves only this copy: the server would put a synced template straight back, so it
+      // becomes local. "Update in bot" in the panel is the move for everyone that keeps it synced.
+      detachRemoteTemplate(template);
     }
     const moveResult = await moveTemplateToCoords(template, targetCoords);
     if (!moveResult.ok) {

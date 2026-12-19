@@ -274,6 +274,18 @@ export const createBotAccount = ({
     return data?.template ?? null;
   };
 
+  /** Replaces an existing bot template's image and position (one the user may edit). */
+  const replaceTemplate = async (botTemplate, rawCoords, sourceBlob) => {
+    const coords = normalizeCoords(rawCoords);
+    if (!coords) throw botError('bad_position', 'bad coordinates');
+    if (!sourceBlob) throw botError('bad_image', 'no local image');
+    const converted = await toBotPng(sourceBlob);
+    if (converted.empty) throw botError('empty', 'empty image');
+    const query = coordsQuery(coords, { base: String(botTemplate.updatedAt) });
+    const data = await api(`templates/${encodeURIComponent(botTemplate.name)}?${query}`, { method: 'PUT', body: converted.blob });
+    return data?.template ?? botTemplate;
+  };
+
   const errorText = (error) => {
     const code = typeof error?.code === 'string' ? error.code : 'internal';
     if (KNOWN_ERRORS.has(code)) return t(`bot.err.${code}`);
@@ -711,6 +723,7 @@ export const createBotAccount = ({
     let targetKey = null;
     let busy = false;
     let check = null; // last name check for nameInput.value
+    let existing = null; // the bot's template under a taken name, when the user may edit it
     let checking = false;
     let checkSeq = 0;
     let checkTimer = null;
@@ -735,6 +748,9 @@ export const createBotAccount = ({
         } else if (check.problem) {
           nameStatus.textContent = t('bot.err.bad_name');
           nameStatus.classList.add('bm-bot-position-error');
+        } else if (existing) {
+          nameStatus.textContent = t('bot.position.nameYours', { name: existing.name });
+          nameStatus.classList.add('bm-bot-position-ok');
         } else if (check.alias) {
           nameStatus.textContent = t('bot.position.aliasTaken', { name: check.name, existing: check.existing });
           nameStatus.classList.add('bm-bot-position-error');
@@ -746,22 +762,33 @@ export const createBotAccount = ({
           nameStatus.classList.add('bm-bot-position-ok');
         }
       }
+      const replacing = !remote && !!existing;
       sendBtn.textContent = busy
         ? t('bot.update.sending')
-        : t(remote ? 'bot.position.update' : 'bot.position.create');
-      sendBtn.title = t(remote ? 'bot.position.updateTitle' : 'bot.position.createTitle');
-      sendBtn.disabled = busy || !target?.coords || (!remote && !(check?.free && !checking));
+        : replacing
+          ? t('bot.position.updateExisting', { name: existing.name })
+          : t(remote ? 'bot.position.update' : 'bot.position.create');
+      sendBtn.title = t(remote ? 'bot.position.updateTitle' : replacing ? 'bot.position.updateExistingTitle' : 'bot.position.createTitle');
+      sendBtn.disabled = busy || !target?.coords || (!remote && !((check?.free || existing) && !checking));
     };
     const runCheck = async () => {
       const seq = ++checkSeq;
       const wanted = nameInput.value.trim();
       check = null;
+      existing = null;
       checking = !!wanted;
       render();
       if (!wanted) return;
       try {
         const result = await checkName(wanted);
         if (seq !== checkSeq) return;
+        // A taken name may be the user's own template (e.g. created from here before it synced):
+        // then the choice is to update it, not a conflict.
+        if (result && !result.free && !result.problem && result.existing) {
+          const found = await lookupTemplate(result.existing).catch(() => null);
+          if (seq !== checkSeq) return;
+          if (found?.canEdit && !found.composite) existing = found;
+        }
         check = result;
       } catch (error) {
         if (seq !== checkSeq) return;
@@ -775,6 +802,7 @@ export const createBotAccount = ({
       clearTimeout(checkTimer);
       checkSeq++;
       check = null;
+      existing = null;
       checking = !!nameInput.value.trim() && !!user;
       render();
       if (user) checkTimer = setTimeout(() => { void runCheck(); }, delay);
@@ -806,6 +834,12 @@ export const createBotAccount = ({
           busy = false;
           setMessage(t('bot.position.moved', { name: template?.name ?? target.name }));
           await onDone?.({ kind: 'moved', template, coords: normalizeCoords(target.coords) });
+        } else if (existing) {
+          const template = await replaceTemplate(existing, target.coords, await target.getLocalImage?.());
+          existing = template;
+          busy = false;
+          setMessage(t('bot.position.updatedExisting', { name: template?.name ?? '' }));
+          await onDone?.({ kind: 'replaced', template, coords: normalizeCoords(target.coords) });
         } else {
           const template = await createTemplate(nameInput.value, target.coords, await target.getLocalImage?.());
           busy = false;
@@ -815,7 +849,7 @@ export const createBotAccount = ({
       } catch (error) {
         busy = false;
         setMessage(errorText(error), true);
-        if (error?.code === 'name_taken') void runCheck();
+        if (error?.code === 'name_taken' || error?.code === 'conflict') void runCheck();
       }
       render();
     });

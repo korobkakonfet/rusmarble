@@ -824,11 +824,15 @@ body[data-rm-theme="halloween"] .bg-base-content\/10 {
   background-clip: padding-box !important;
 }
 
+:root {
+  /* The official flag (Wikimedia Commons, public domain), 10:7. */
+  --bm-brazil-flag-svg: url("data:image/svg+xml,%3Csvg viewBox='-2100 -1470 4200 2940' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'%3E%3Cdefs%3E%3Cg id='G'%3E%3CclipPath id='g'%3E%3Cpath d='m-31.5 0v-70h63v70zm31.5-47v12h31.5v-12z'/%3E%3C/clipPath%3E%3Cuse clip-path='url(%23g)' xlink:href='%23O'/%3E%3Cpath d='M5-35H31.5V-25H5z'/%3E%3Cpath d='m21.5-35h10v35h-10z'/%3E%3C/g%3E%3Cg id='R'%3E%3Cuse xlink:href='%23P'/%3E%3Cpath d='m28 0c0-10 0-32-15-32h-19c22 0 22 22 22 32'/%3E%3C/g%3E%3Cg id='s' fill='%23fff'%3E%3Cg id='c'%3E%3Cpath id='t' transform='rotate(18,0,-1)' d='m0-1v1h0.5'/%3E%3Cuse transform='scale(-1,1)' xlink:href='%23t'/%3E%3C/g%3E%3Cuse transform='rotate(72)' xlink:href='%23c'/%3E%3Cuse transform='rotate(-72)' xlink:href='%23c'/%3E%3Cuse transform='rotate(144)' xlink:href='%23c'/%3E%3Cuse transform='rotate(216)' xlink:href='%23c'/%3E%3C/g%3E%3Cg id='a'%3E%3Cuse transform='scale(31.5)' xlink:href='%23s'/%3E%3C/g%3E%3Cg id='b'%3E%3Cuse transform='scale(26.25)' xlink:href='%23s'/%3E%3C/g%3E%3Cg id='f'%3E%3Cuse transform='scale(21)' xlink:href='%23s'/%3E%3C/g%3E%3Cg id='h'%3E%3Cuse transform='scale(15)' xlink:href='%23s'/%3E%3C/g%3E%3Cg id='i'%3E%3Cuse transform='scale(10.5)' xlink:href='%23s'/%3E%3C/g%3E%3Cpath id='D' d='m-31.5 0h33a30 30 0 0 0 30-30v-10a30 30 0 0 0-30-30h-33zm13-13h19a19 19 0 0 0 19-19v-6a19 19 0 0 0-19-19h-19z' fill-rule='evenodd'/%3E%3Cpath id='E' transform='translate(-31.5)' d='m0 0h63v-13h-51v-18h40v-12h-40v-14h48v-13h-60z'/%3E%3Cpath id='e' d='m-26.25 0h52.5v-12h-40.5v-16h33v-12h-33v-11h39.25v-12h-51.25z'/%3E%3Cpath id='M' d='m-31.5 0h12v-48l14 48h11l14-48v48h12v-70h-17.5l-14 48-14-48h-17.5z'/%3E%3Cpath id='O' d='m0 0a31.5 35 0 0 0 0-70 31.5 35 0 0 0 0 70m0-13a18.5 22 0 0 0 0-44 18.5 22 0 0 0 0 44' fill-rule='evenodd'/%3E%3Cpath id='P' d='m-31.5 0h13v-26h28a22 22 0 0 0 0-44h-40zm13-39h27a9 9 0 0 0 0-18h-27z' fill-rule='evenodd'/%3E%3Cpath id='S' d='m-15.75-22c0 7 6.75 10.5 16.75 10.5s14.74-3.25 14.75-7.75c0-14.25-46.75-5.25-46.5-30.25 0.25-21.5 24.75-20.5 33.75-20.5s26 4 25.75 21.25h-15.25c0-7.5-7-10.25-15-10.25-7.75 0-13.25 1.25-13.25 8.5-0.25 11.75 46.25 4 46.25 28.75 0 18.25-18 21.75-31.5 21.75-11.5 0-31.55-4.5-31.5-22z'/%3E%3C/defs%3E%3CclipPath id='B'%3E%3Ccircle r='735'/%3E%3C/clipPath%3E%3Cpath d='m-2100-1470h4200v2940h-4200z' fill='%23009440'/%3E%3Cpath d='M -1743,0 0,1113 1743,0 0,-1113 Z' fill='%23ffcb00'/%3E%3Ccircle r='735' fill='%23302681'/%3E%3Cpath d='m-2205 1470a1785 1785 0 0 1 3570 0h-105a1680 1680 0 1 0-3360 0z' clip-path='url(%23B)' fill='%23fff'/%3E%3Cg transform='translate(-420,1470)' fill='%23009440'%3E%3Cuse transform='rotate(-7)' y='-1697.5' xlink:href='%23O'/%3E%3Cuse transform='rotate(-4)' y='-1697.5' xlink:href='%23R'/%3E%3Cuse transform='rotate(-1)' y='-1697.5' xlink:href='%23D'/%3E%3Cuse transform='rotate(2)' y='-1697.5' xlink:href='%23E'/%3E%3Cuse transform='rotate(5)' y='-1697.5' xlink:href='%23M'/%3E%3Cuse transform='rotate(9.75)' y='-1697.5' xlink:href='%23e'/%3E%3Cuse transform='rotate(14.5)' y='-1697.5' xlink:href='%23P'/%3E%3Cuse transform='rotate(17.5)' y='-1697.5' xlink:href='%23R'/%3E%3Cuse transform='rotate(20.5)' y='-1697.5' xlink:href='%23O'/%3E%3Cuse transform='rotate(23.5)' y='-1697.5' xlink:href='%23G'/%3E%3Cuse transform='rotate(26.5)' y='-1697.5' xlink:href='%23R'/%3E%3Cuse transform='rotate(29.5)' y='-1697.5' xlink:href='%23E'/%3E%3Cuse transform='rotate(32.5)' y='-1697.5' xlink:href='%23S'/%3E%3Cuse transform='rotate(35.5)' y='-1697.5' xlink:href='%23S'/%3E%3Cuse transform='rotate(38.5)' y='-1697.5' xlink:href='%23O'/%3E%3C/g%3E%3Cuse x='-600' y='-132' xlink:href='%23a'/%3E%3Cuse x='-535' y='177' xlink:href='%23a'/%3E%3Cuse x='-625' y='243' xlink:href='%23b'/%3E%3Cuse x='-463' y='132' xlink:href='%23h'/%3E%3Cuse x='-382' y='250' xlink:href='%23b'/%3E%3Cuse x='-404' y='323' xlink:href='%23f'/%3E%3Cuse x='228' y='-228' xlink:href='%23a'/%3E%3Cuse x='515' y='258' xlink:href='%23a'/%3E%3Cuse x='617' y='265' xlink:href='%23f'/%3E%3Cuse x='545' y='323' xlink:href='%23b'/%3E%3Cuse x='368' y='477' xlink:href='%23b'/%3E%3Cuse x='367' y='551' xlink:href='%23f'/%3E%3Cuse x='441' y='419' xlink:href='%23f'/%3E%3Cuse x='500' y='382' xlink:href='%23b'/%3E%3Cuse x='365' y='405' xlink:href='%23f'/%3E%3Cuse x='-280' y='30' xlink:href='%23b'/%3E%3Cuse x='200' y='-37' xlink:href='%23f'/%3E%3Cuse y='330' xlink:href='%23a'/%3E%3Cuse x='85' y='184' xlink:href='%23b'/%3E%3Cuse y='118' xlink:href='%23b'/%3E%3Cuse x='-74' y='184' xlink:href='%23f'/%3E%3Cuse x='-37' y='235' xlink:href='%23h'/%3E%3Cuse x='220' y='495' xlink:href='%23b'/%3E%3Cuse x='283' y='430' xlink:href='%23f'/%3E%3Cuse x='162' y='412' xlink:href='%23f'/%3E%3Cuse x='-295' y='390' xlink:href='%23a'/%3E%3Cuse y='575' xlink:href='%23i'/%3E%3C/svg%3E");
+}
 /* BROP Enterprises: the Brazilian flag, as the Ruspixel rules above do for Russia. The flag is an
  * SVG washed out by a plain layer on top, so the card text stays readable. */
 .bm-brazil-flag {
   background-color: rgba(255, 255, 255, 1);
-  background-image: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
+  background-image: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), var(--bm-brazil-flag-svg), linear-gradient(#009440, #009440);
   background-size: 100% 100%, contain, 100% 100%;
   background-position: center;
   background-repeat: no-repeat;
@@ -836,14 +840,14 @@ body[data-rm-theme="halloween"] .bg-base-content\/10 {
 :root[data-theme="dark"] .bm-brazil-flag,
 :root > body[data-rm-theme="halloween"] .bm-brazil-flag {
   background-color: rgba(18, 24, 36, 0.95);
-  background-image: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
+  background-image: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), var(--bm-brazil-flag-svg), linear-gradient(#009440, #009440);
   border: 1px solid rgba(240, 245, 255, 0.16);
   background-size: 100% 100%, contain, 100% 100%;
   background-position: center;
   background-repeat: no-repeat;
 }
 :root[data-game-ui] .game-panel-surface.bm-brazil-flag {
-  background: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b) !important;
+  background: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), var(--bm-brazil-flag-svg), linear-gradient(#009440, #009440) !important;
   background-clip: padding-box !important;
   background-size: 100% 100%, contain, 100% 100% !important;
   background-position: center !important;
@@ -854,7 +858,7 @@ body[data-rm-theme="halloween"] .bg-base-content\/10 {
 }
 :root[data-game-ui][data-theme="dark"] .game-panel-surface.bm-brazil-flag,
 :root[data-game-ui] > body[data-rm-theme="halloween"] .game-panel-surface.bm-brazil-flag {
-  background: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b) !important;
+  background: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), var(--bm-brazil-flag-svg), linear-gradient(#009440, #009440) !important;
   background-clip: padding-box !important;
   background-size: 100% 100%, contain, 100% 100% !important;
   background-position: center !important;
@@ -884,13 +888,13 @@ body[data-rm-theme="halloween"] .bg-base-content\/10 {
 }
 :root:root .bm-brazil-flag[data-rm-flag-tone="light"] {
   background-color: rgba(255, 255, 255, 1);
-  background-image: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
+  background-image: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), var(--bm-brazil-flag-svg), linear-gradient(#009440, #009440);
   background-size: 100% 100%, contain, 100% 100%;
   background-position: center;
   background-repeat: no-repeat;
 }
 :root:root[data-game-ui] .game-panel-surface.bm-brazil-flag[data-rm-flag-tone="light"] {
-  background: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b) !important;
+  background: linear-gradient(0deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), var(--bm-brazil-flag-svg), linear-gradient(#009440, #009440) !important;
   background-clip: padding-box !important;
   background-size: 100% 100%, contain, 100% 100% !important;
   background-position: center !important;
@@ -898,13 +902,13 @@ body[data-rm-theme="halloween"] .bg-base-content\/10 {
 }
 :root:root .bm-brazil-flag[data-rm-flag-tone="dark"] {
   background-color: rgba(18, 24, 36, 0.95);
-  background-image: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
+  background-image: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), var(--bm-brazil-flag-svg), linear-gradient(#009440, #009440);
   background-size: 100% 100%, contain, 100% 100%;
   background-position: center;
   background-repeat: no-repeat;
 }
 :root:root[data-game-ui] .game-panel-surface.bm-brazil-flag[data-rm-flag-tone="dark"] {
-  background: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 70'%3E%3Crect width='100' height='70' fill='%23009c3b'/%3E%3Cpolygon points='50,7 92,35 50,63 8,35' fill='%23ffdf00'/%3E%3Ccircle cx='50' cy='35' r='16' fill='%23002776'/%3E%3Cpath d='M35 31 Q50 27 65 37' stroke='%23ffffff' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b) !important;
+  background: linear-gradient(0deg, rgba(14, 19, 29, 0.8), rgba(14, 19, 29, 0.8)), var(--bm-brazil-flag-svg), linear-gradient(#009440, #009440) !important;
   background-clip: padding-box !important;
   background-size: 100% 100%, contain, 100% 100% !important;
   background-position: center !important;
@@ -3044,10 +3048,10 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   box-shadow: inset 2px 2px 0 var(--pixel-primary-shade);
 }
 :root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:checked {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='white' d='M1 3h1v2H1zM2 4h1v2H2zM3 5h1v2H3zM4 4h1v2H4zM5 3h1v2H5zM6 2h1v2H6z'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='white' d='M1 3h1v2H1zM2 4h1v2H2zM3 5h1v2H3zM4 4h1v2H4zM5 3h1v2H5zM6 2h1v2H6z'/%3E%3C/svg%3E"), linear-gradient(#009440, #009440);
 }
 :root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:indeterminate {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='white' d='M2 3h4v2H2z'/%3E%3C/svg%3E"), linear-gradient(#009c3b, #009c3b);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='white' d='M2 3h4v2H2z'/%3E%3C/svg%3E"), linear-gradient(#009440, #009440);
 }
 :root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="radio"]:checked {
   background-color: var(--color-primary);

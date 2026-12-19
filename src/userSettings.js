@@ -418,6 +418,13 @@ export function buildUserSettingsSection({
             callBuildTemplateFilterList();
           });
         }).buildElement()
+        .addCheckbox({'id': 'bm-keep-deleted-remote', 'textContent': t('settings.keepDeletedRemote'), 'checked': templateManager.userSettings?.keepDeletedRemoteTemplates !== false}, (instance, label, checkbox) => {
+          label.title = t('settings.keepDeletedRemoteTitle');
+          checkbox.addEventListener('change', async () => {
+            templateManager.userSettings.keepDeletedRemoteTemplates = checkbox.checked;
+            await templateManager.storeUserSettings();
+          });
+        }).buildElement()
         .addCheckbox({'id': 'bm-ruspixel-flag-enabled', 'textContent': t('settings.ruspixelFlag'), 'checked': templateManager.isRuspixelFlagEnabled()}, (instance, label, checkbox) => {
           checkbox.addEventListener('change', () => {
             templateManager.setRuspixelFlagEnabled(checkbox.checked);

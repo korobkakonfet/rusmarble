@@ -261,6 +261,29 @@ export function createTemplateSync({
    * be polled by name instead.
    * @param {Set<string>} listedKeys - `stream:name` keys already covered by a stream listing.
    */
+  /** Whether a synced template deleted in the bot stays here as a local template (default)
+   * instead of being deleted too. */
+  const keepsDeletedRemoteTemplates = () => templateManager.userSettings?.keepDeletedRemoteTemplates !== false;
+  const REMOTE_KEYS = [
+    'remoteName', 'remoteManual', 'remoteStream', 'remoteCoords', 'remoteUpdatedAt', 'remoteImageUpdatedAt',
+    'remoteFlagsCheckedAt', 'remoteFlagsCheckedAtLocal', 'remoteFlagsAppliedAt', 'remoteToTop', 'remoteToTopAt',
+    'remoteHighlighted', 'remoteHighlightedAt', 'remoteOrder', 'remotePaletteRebuiltFor',
+  ];
+  /** Turns a synced template whose bot template was deleted into a local one: image, position
+   * and name stay; it just stops syncing. */
+  const convertRemoteToLocal = (template) => {
+    const store = template?.storageKey ? templateManager.templatesJSON?.templates?.[template.storageKey] : null;
+    const remoteName = template?.remoteName || store?.remoteName || template?.displayName;
+    template.isRemote = false;
+    for (const key of REMOTE_KEYS) template[key] = null;
+    template.remoteManual = false;
+    if (store) {
+      store.remote = false;
+      for (const key of REMOTE_KEYS) delete store[key];
+      store.remoteDeletedInBot = { name: remoteName, at: Date.now() };
+    }
+    consoleLog(`%c${name}%c: Remote template "%s" was deleted in the bot. Kept as a local template.`, consoleStyle, '', remoteName);
+  };
   const collectUnlistedManualTemplates = (listedKeys) => (
     (templateManager.templatesArray ?? []).reduce((accumulator, template) => {
       if (!template) return accumulator;
@@ -288,7 +311,8 @@ export function createTemplateSync({
       const response = await gmRequestWithTimeout(getTemplateMetaUrl(templateName, stream), 'json', label);
       assertResponseOk(response, label);
       const meta = getResponseData(response, label) ?? {};
-      if (meta?.['deleted'] === true) return null;
+      // Deleted in the bot: the server keeps its record, marked deleted.
+      if (meta?.['deleted'] === true) return { 'name': templateName, 'stream': stream, 'deleted': true };
       return {
         'name': templateName,
         'stream': stream,
@@ -505,7 +529,7 @@ export function createTemplateSync({
     for (const template of unlisted) {
       const templateName = template.remoteName || template.displayName;
       const entry = await fetchManualTemplateEntry({ templateName, stream: normalizedStream });
-      if (entry) {
+      if (entry && entry['deleted'] !== true) {
         markTemplateManual(template, normalizedStream);
         marked = true;
         logSync(`Template "${templateName}" is not in the "${normalizedStream}" listing but still exists by name; keeping it.`);
@@ -520,6 +544,10 @@ export function createTemplateSync({
       logSync(`Pruning ${missing.length} remote template${missing.length === 1 ? '' : 's'} missing from server list...`);
     }
     for (const template of missing) {
+      if (keepsDeletedRemoteTemplates()) {
+        convertRemoteToLocal(template);
+        continue;
+      }
       const templateName = template.remoteName || template.displayName || template.storageKey;
       consoleLog(
         `%c${name}%c: Remote template "%s" missing from server list. Deleting local copy.`,
@@ -776,11 +804,23 @@ export function createTemplateSync({
       }
       // Manually added templates may be missing from the listing while still resolving by name;
       // poll those individually so their updates aren't invisible here.
+      let convertedDeleted = false;
       for (const manual of collectUnlistedManualTemplates(listedKeys)) {
         const entry = await fetchManualTemplateEntry(manual);
+        if (entry?.['deleted'] === true) {
+          if (keepsDeletedRemoteTemplates()) {
+            convertRemoteToLocal(manual.template);
+            convertedDeleted = true;
+          }
+          continue;
+        }
         if (entry) {
           entriesToCheck.push(parseTemplateEntry(entry, manual.stream));
         }
+      }
+      if (convertedDeleted) {
+        await templateManager.storeTemplates();
+        templateManager.requestListRebuild?.();
       }
       {
         let metadataDirty = false;
@@ -1702,7 +1742,7 @@ export function createTemplateSync({
             manual,
             entryMeta: await fetchManualTemplateEntry(manual),
           }))
-        )).filter(({ entryMeta }) => !!entryMeta);
+        )).filter(({ entryMeta }) => !!entryMeta && entryMeta['deleted'] !== true);
         cancelPrefetches.push(prefetchTemplatePayloads(manualEntries.map(({ manual, entryMeta }) => ({
           templateName: manual.templateName,
           entryMeta,
