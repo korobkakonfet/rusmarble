@@ -68,7 +68,8 @@ const hostContext = {
   enableAllTemplateColors: null,
 };
 import { layoutLanguageOptions, normalizeLayoutLanguage, translateLayout, getLayoutThemeLabel as getLocalizedLayoutThemeLabel, getTemplateDisplayLabel as getLocalizedTemplateDisplayLabel, getTemplateCreateModeLabel, getChatBanTypeLabel, getColorSortLabel } from './layoutI18n.js';
-import { encodeChunkSampleBytes } from './templateChunkUtils.js';
+import { encodeChunkSampleBytes, TEMPLATE_DEFACE_RGB } from './templateChunkUtils.js';
+import { installPendingPaintCheck } from './pendingPaintCheck.js';
 import { consoleLog, consoleWarn, consoleError, isDebugLoggingEnabled, consoleHelpersEnabled, selectAllCoordinateInputs, rgbToMeta, colorpalette, getOverlayCoords, sortByOptions, getCurrentColor, cleanUpCanvas, calculateTopLeftAndSize, testCanvasSize, downloadTile, createBitmapPreservingPixels, initMobileLayout, isMobileLayout, makePanelDraggable, registerFloatingPanel, findPaintPanelHeading, insertIntoPaintPanelToolbar, applyWidePalette, setPageFlag, getPageFlag } from './utils.js';
 import { getCenterGeoCoords, getPixelPerWplacePixel, isMapMoving, getMapBounds, forceRefreshTiles, removeLayer, themeList, setTheme, isMapTilerLoaded, teleportToTileCoords, teleportToGeoCoords, coordsTileCoordsToGeoCoords, coordsGeoCoordsToTileCoords, doAfterMapFound, panMap, setZoom, getZoom, getCurrentTileSize, getMountedTemplateCanvasSourceIDs, setForcedTileRefreshSuppressed, applyArchiveBgLayerToMap, getArchiveBgDiag, loadArchiveTile, setTemplateSortIDLayersOpacity, registerBmCanvasRestoreOnStyleChange, projectGeoToScreen, unprojectScreenToGeo, getMapCanvasElement, findMapHandleButton, syncSiteSkin, jumpCameraTo} from './utilsMaptiler.js';
 import { buildFontFaceCss, BUNDLED_FONTS } from './fonts.js';
@@ -1515,7 +1516,10 @@ const triggerTemplateBlobDownload = (blob, fileName) => {
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 60000);
 };
-const createTemplateImageBlob = async (templateOrStorageKey) => {
+// keepDeface: #deface (erase) pixels come back in the #deface colour, as the image they were
+// made from had them, instead of transparent. Re-cutting a template needs that; a download does not.
+const createTemplateImageBlob = async (templateOrStorageKey, options = {}) => {
+  const keepDeface = options?.keepDeface === true;
   const template = typeof templateOrStorageKey === 'string'
     ? (templateManager.templatesArray ?? []).find((entry) => entry?.storageKey === String(templateOrStorageKey))
     : templateOrStorageKey;
@@ -1581,12 +1585,13 @@ const createTemplateImageBlob = async (templateOrStorageKey) => {
           if (!sampleData) continue;
           const chunkImageData = resultContext.createImageData(sampleData.width, sampleData.height);
           for (let index = 0; index < sampleData.count; index++) {
-            if ((sampleData.flags[index] & 1) === 1) continue;
+            const deface = (sampleData.flags[index] & 1) === 1;
+            if (deface && !keepDeface) continue;
             const targetIndex = (sampleData.y[index] * sampleData.width + sampleData.x[index]) * 4;
-            chunkImageData.data[targetIndex] = sampleData.r[index];
-            chunkImageData.data[targetIndex + 1] = sampleData.g[index];
-            chunkImageData.data[targetIndex + 2] = sampleData.b[index];
-            chunkImageData.data[targetIndex + 3] = sampleData.a[index];
+            chunkImageData.data[targetIndex] = deface ? TEMPLATE_DEFACE_RGB[0] : sampleData.r[index];
+            chunkImageData.data[targetIndex + 1] = deface ? TEMPLATE_DEFACE_RGB[1] : sampleData.g[index];
+            chunkImageData.data[targetIndex + 2] = deface ? TEMPLATE_DEFACE_RGB[2] : sampleData.b[index];
+            chunkImageData.data[targetIndex + 3] = deface ? 255 : sampleData.a[index];
           }
 
           const chunkWorldX = coords[0] * TEMPLATE_TILE_SIZE + coords[2];
@@ -1642,6 +1647,68 @@ const createTemplateImageBlob = async (templateOrStorageKey) => {
     cleanUpCanvas(resultCanvas);
     resultCanvas = null;
   }
+};
+/** The template's own image, top-left at its coords: the file it was made from when that is
+ * still at hand, else put back together from its chunks (#deface pixels kept).
+ * @since 0.87.165
+ */
+const resolveTemplateSourceImage = async (template) => {
+  if (typeof Blob !== 'undefined' && template?.file instanceof Blob && template.file.size > 0) return template.file;
+  const { blob } = await createTemplateImageBlob(template, { keepDeface: true });
+  return blob;
+};
+/** Cuts again, once, every template whose chunks are off its tile grid (moved by a build before
+ * 0.87.165), so the progress counts see all of its tiles.
+ * @since 0.87.165
+ */
+const repairMisalignedTemplateChunks = async () => {
+  const broken = [];
+  let checked = 0;
+  for (const template of templateManager.templatesArray ?? []) {
+    const templateStore = templateManager.templatesJSON?.templates?.[template?.storageKey];
+    if (!templateStore || templateStore.chunkGrid === 1) continue;
+    let isBroken = false;
+    try {
+      isBroken = await templateManager.isTemplateChunkGridBroken(template);
+    } catch (error) {
+      consoleWarn(`Could not check the chunks of template "${template?.displayName}".`, error);
+      continue;
+    }
+    if (isBroken) {
+      broken.push(template);
+    } else {
+      templateStore.chunkGrid = 1;
+      checked++;
+    }
+  }
+  if (!broken.length) {
+    if (checked) await templateManager.storeTemplates();
+    return 0;
+  }
+  let repaired = 0;
+  for (const template of broken) {
+    try {
+      const coords = normalizeTilePixelCoords(template.coords);
+      if (!coords) continue;
+      const file = await resolveTemplateSourceImage(template);
+      templateManager.cancelActiveOverlayRender();
+      templateManager.invalidateOverlayRasterCacheForTemplate(template.sortID);
+      removeLayer(null, template.sortID);
+      await templateManager.rebuildTemplateChunks(template, file, coords);
+      repaired++;
+      consoleLog(`Re-cut template "${template.displayName}" on its tile grid (it was moved by an older build).`);
+    } catch (error) {
+      consoleWarn(`Could not re-cut template "${template?.displayName}".`, error);
+    }
+  }
+  if (repaired || checked) {
+    await templateManager.storeTemplates();
+  }
+  if (repaired) {
+    await templateManager.createOverlayOnMapVisibleFirst(null);
+    forceRefreshTiles();
+  }
+  return repaired;
 };
 const downloadTemplateImage = async (templateOrStorageKey) => {
   const { blob, fileName } = await createTemplateImageBlob(templateOrStorageKey);
@@ -4466,6 +4533,68 @@ inject(() => {
     });
   })();
 
+  // Pending paint check (see pendingPaintCheck.js). wplace draws each unsubmitted pixel into a
+  // detached tile-sized canvas with a 1x1 putImageData, and removes it with a 1x1 clearRect. While
+  // the check is on (an attribute on <html>), the box of pixels changed in each canvas is stored
+  // on that canvas and one event per task tells the userscript side to read just that box.
+  (() => {
+    const PAINT_PREVIEW_DIRTY_EVENT = 'rusmarble-paint-preview-dirty';
+    const PENDING_CHECK_ON_ATTRIBUTE = 'data-rusmarble-pending-check';
+    const DIRTY_ATTRIBUTE = 'data-rusmarble-dirty';
+    const proto = window.CanvasRenderingContext2D?.prototype;
+    if (!proto) return;
+    const boxes = new Map(); // canvas -> [minX, minY, maxX, maxY], flushed once per task
+    let queued = false;
+    const flush = () => {
+      queued = false;
+      for (const [canvas, box] of boxes) {
+        // Not read yet by the userscript side: grow the box it will read.
+        const pending = canvas.getAttribute(DIRTY_ATTRIBUTE)?.split(',').map(Number);
+        if (pending?.length === 4 && pending.every(Number.isFinite)) {
+          box[0] = Math.min(box[0], pending[0]);
+          box[1] = Math.min(box[1], pending[1]);
+          box[2] = Math.max(box[2], pending[2]);
+          box[3] = Math.max(box[3], pending[3]);
+        }
+        canvas.setAttribute(DIRTY_ATTRIBUTE, box.join(','));
+      }
+      boxes.clear();
+      document.dispatchEvent(new CustomEvent(PAINT_PREVIEW_DIRTY_EVENT));
+    };
+    const record = (context, x, y) => {
+      if (!document.documentElement?.hasAttribute(PENDING_CHECK_ON_ATTRIBUTE)) return;
+      const canvas = context?.canvas;
+      if (!canvas || canvas.isConnected || canvas.width < 256 || canvas.width !== canvas.height) return;
+      x = Math.trunc(Number(x)) || 0;
+      y = Math.trunc(Number(y)) || 0;
+      const box = boxes.get(canvas);
+      if (box) {
+        if (x < box[0]) box[0] = x;
+        if (y < box[1]) box[1] = y;
+        if (x > box[2]) box[2] = x;
+        if (y > box[3]) box[3] = y;
+      } else {
+        boxes.set(canvas, [x, y, x, y]);
+      }
+      if (!queued) {
+        queued = true;
+        setTimeout(flush, 0);
+      }
+    };
+    const originalPutImageData = proto.putImageData;
+    proto.putImageData = function (imageData, dx, dy, ...rest) {
+      const result = originalPutImageData.call(this, imageData, dx, dy, ...rest);
+      if (imageData && imageData.width === 1 && imageData.height === 1) record(this, dx, dy);
+      return result;
+    };
+    const originalClearRect = proto.clearRect;
+    proto.clearRect = function (x, y, width, height) {
+      const result = originalClearRect.call(this, x, y, width, height);
+      if (width === 1 && height === 1) record(this, x, y);
+      return result;
+    };
+  })();
+
   // Template colour picking. wplace's eyedropper reads its own overlay, then pending pixels, then
   // re-downloads the canvas tile on the main thread and reads the pixel from that. RusMarble's
   // crosses are a separate map layer, so the picker never saw them. The userscript side sees the
@@ -5013,6 +5142,7 @@ const installTemplateColorPick = () => {
   document.addEventListener('click', arm, true);
 };
 installTemplateColorPick();
+const pendingPaintCheck = installPendingPaintCheck({ getMap: () => resolveTemplateOverlayMapInstance(), templateManager });
 // Effects that play when someone opens a pixel painted by a user who set them up.
 const pixelEffectsStore = createPixelEffectsStore({
   baseUrl: TEMPLATE_SYNC_BASE_URL,
@@ -5614,14 +5744,22 @@ let resolveBootTemplateImport = () => {};
 const bootTemplateImport = new Promise((resolve) => { resolveBootTemplateImport = resolve; });
 templateManager.importPromise = bootTemplateImport;
 let bootTemplatesLoaded = false;
+// Templates moved by a build before 0.87.165 are stored with chunks off their tile grid; cut
+// them again once, after boot has settled.
+const scheduleMisalignedTemplateRepair = () => {
+  setTimeout(() => {
+    repairMisalignedTemplateChunks().catch((error) => consoleWarn('Template chunk repair failed.', error));
+  }, 3000);
+};
 const settleBootTemplateImport = () => {
   const parsing = templateManager.importPromise;
   if (parsing && parsing !== bootTemplateImport) {
-    parsing.finally(() => { bootTemplatesLoaded = true; });
+    parsing.finally(() => { bootTemplatesLoaded = true; scheduleMisalignedTemplateRepair(); });
     resolveBootTemplateImport(parsing);
   } else {
     bootTemplatesLoaded = true;
     resolveBootTemplateImport();
+    scheduleMisalignedTemplateRepair();
   }
 };
 
@@ -5659,6 +5797,7 @@ readBootStorageValue('bmTemplates', '{}').then(async storageTemplatesValue => {
       'hideStatus': false,
       'isLegacyDisplay': false,
       'showErrorMap': false,
+      'markWrongPendingPixels': false,
       'showOnlyEnabledColorsErrorMap': false, // Hidden in settings
       'showIntegerZoom': false,
       'defaceDisplayMode': 'off',
@@ -5676,6 +5815,8 @@ readBootStorageValue('bmTemplates', '{}').then(async storageTemplatesValue => {
   } else {
     templateManager.setUserSettings(userSettings);
   }
+  // The pending paint check was installed before the settings were read; let it pick its up.
+  pendingPaintCheck.refresh();
   const _qp = new URLSearchParams(window.location.search);
   ext.onUserSettingsLoaded({ templateManager, searchParams: _qp });
 
@@ -8167,6 +8308,7 @@ const applyLayoutLanguage = (value = null) => {
   setCheckboxLabelText('bm-checkbox-colors-unlocked', t('settings.hideLockedColors'));
   setCheckboxLabelText('bm-checkbox-colors-completed', t('settings.hideCompletedColors'));
   setCheckboxLabelText('bm-show-error-map', t('settings.showErrorMap'));
+  setCheckboxLabelText('bm-mark-wrong-pending', t('settings.markWrongPending'));
   setCheckboxLabelText('bm-show-only-enabled-colors-on-error-map', t('settings.onlyEnabledColorsOnErrorMap'));
   setCheckboxLabelText('bm-background-mode-enabled', t('settings.backgroundMode'));
   setCheckboxLabelText('bm-memory-saving-enabled', t('settings.memorySaving'));
@@ -9376,21 +9518,36 @@ async function buildOverlayMain() {
       return { ok: true, moved: false, message: 'Template is already at that position.' };
     }
 
-    const shiftedChunked = rekeyTemplateChunkMap(template.chunked, deltaX, deltaY);
-    const shiftedChunkedBuffer = rekeyTemplateChunkMap(template.chunkedBuffer, deltaX, deltaY);
-    const shiftedChunkedSamples = rekeyTemplateChunkMap(template.chunkedSamples, deltaX, deltaY);
-    const shiftedChunkedSamplesBuffer = rekeyTemplateChunkMap(template.chunkedSamplesBuffer, deltaX, deltaY);
-    const shiftedKeys = [...new Set([
-      ...Object.keys(shiftedChunked),
-      ...Object.keys(shiftedChunkedBuffer),
-      ...Object.keys(shiftedChunkedSamples),
-      ...Object.keys(shiftedChunkedSamplesBuffer),
-    ])];
-    const nextTilePrefixes = new Set(
-      shiftedKeys.map((key) => key.split(',').slice(0, 2).join(','))
-    );
-    if (!nextTilePrefixes.size) {
-      return { ok: false, moved: false, message: 'Unable to move template: no chunks were shifted.' };
+    // Chunks are cut on tile boundaries (see isTemplateChunkGridMisaligned). Shifting their keys
+    // keeps that only for a move by whole tiles; any other move cuts them again from the image,
+    // or each chunk spills into the next tile and only the corner tile is counted.
+    const tileAligned = ((deltaX % TEMPLATE_TILE_SIZE) + TEMPLATE_TILE_SIZE) % TEMPLATE_TILE_SIZE === 0
+      && ((deltaY % TEMPLATE_TILE_SIZE) + TEMPLATE_TILE_SIZE) % TEMPLATE_TILE_SIZE === 0;
+    let shifted = null;
+    let sourceFile = null;
+    if (tileAligned) {
+      shifted = {
+        chunked: rekeyTemplateChunkMap(template.chunked, deltaX, deltaY),
+        chunkedBuffer: rekeyTemplateChunkMap(template.chunkedBuffer, deltaX, deltaY),
+        chunkedSamples: rekeyTemplateChunkMap(template.chunkedSamples, deltaX, deltaY),
+        chunkedSamplesBuffer: rekeyTemplateChunkMap(template.chunkedSamplesBuffer, deltaX, deltaY),
+      };
+      shifted.keys = [...new Set([
+        ...Object.keys(shifted.chunked),
+        ...Object.keys(shifted.chunkedBuffer),
+        ...Object.keys(shifted.chunkedSamples),
+        ...Object.keys(shifted.chunkedSamplesBuffer),
+      ])];
+      if (!shifted.keys.length) {
+        return { ok: false, moved: false, message: 'Unable to move template: no chunks were shifted.' };
+      }
+    } else {
+      try {
+        sourceFile = await resolveTemplateSourceImage(template);
+      } catch (error) {
+        consoleWarn('Could not read the template image to move it.', error);
+        return { ok: false, moved: false, message: `Unable to move template: ${error?.message || error}` };
+      }
     }
 
     // A freshly created template (drag & drop) is usually still being rendered at its first
@@ -9404,22 +9561,33 @@ async function buildOverlayMain() {
     templateManager.clearTileProgress(template);
     removeLayer(null, template.sortID);
 
-    template.chunked = shiftedChunked;
-    template.chunkedBuffer = shiftedChunkedBuffer;
-    template.chunkedSamples = shiftedChunkedSamples;
-    template.chunkedSamplesBuffer = shiftedChunkedSamplesBuffer;
-    template.tilePrefixes = nextTilePrefixes;
-    template.coords = nextCoords;
-    template.storageTimeString = Date.now().toString();
-    template._tileKeysByPrefix = null;
-    template._tileKeysByPrefixVersion = null;
+    if (shifted) {
+      template.chunked = shifted.chunked;
+      template.chunkedBuffer = shifted.chunkedBuffer;
+      template.chunkedSamples = shifted.chunkedSamples;
+      template.chunkedSamplesBuffer = shifted.chunkedSamplesBuffer;
+      template.tilePrefixes = new Set(shifted.keys.map((key) => key.split(',').slice(0, 2).join(',')));
+      template.coords = nextCoords;
+      template.storageTimeString = Date.now().toString();
+      template._tileKeysByPrefix = null;
+      template._tileKeysByPrefixVersion = null;
 
-    const templateJSON = templateManager.templatesJSON?.templates?.[template.storageKey];
-    if (templateJSON) {
-      templateJSON.coords = nextCoords.join(', ');
-      templateJSON.tiles = rekeyTemplateChunkMap(templateJSON.tiles, deltaX, deltaY);
-      templateJSON.samples = rekeyTemplateChunkMap(templateJSON.samples, deltaX, deltaY);
-      templateJSON.tileKeys = shiftedKeys;
+      const templateJSON = templateManager.templatesJSON?.templates?.[template.storageKey];
+      if (templateJSON) {
+        templateJSON.coords = nextCoords.join(', ');
+        templateJSON.tiles = rekeyTemplateChunkMap(templateJSON.tiles, deltaX, deltaY);
+        templateJSON.samples = rekeyTemplateChunkMap(templateJSON.samples, deltaX, deltaY);
+        templateJSON.tileKeys = shifted.keys;
+      }
+    } else {
+      try {
+        await templateManager.rebuildTemplateChunks(template, sourceFile, nextCoords);
+      } catch (error) {
+        consoleWarn('Failed to cut the moved template again.', error);
+        // The old chunks are untouched unless createTemplateTiles got that far: redraw what is left.
+        void templateManager.createOverlayOnMapVisibleFirst(template.sortID);
+        return { ok: false, moved: false, message: `Unable to move template: ${error?.message || error}` };
+      }
     }
 
     await templateManager.storeTemplates();

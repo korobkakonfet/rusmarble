@@ -531,7 +531,9 @@ export default class TemplateManager {
       // Without this the count is 0 for every template restored from storage, and the overlay
       // cannot tell which templates need their erase pixels checked against the live canvas.
       "deface": Math.max(0, Number(template.defacePixelCount) || 0),
-      "shreadSize": template.shreadSize // Record shread size of the created template
+      "shreadSize": template.shreadSize, // Record shread size of the created template
+      // Chunks cut on this template's tile grid (see isTemplateChunkGridBroken).
+      "chunkGrid": 1
     };
     if (timeArchiveMeta) {
       this.templatesJSON.templates[storageKey].timeArchiveMeta = timeArchiveMeta;
@@ -600,6 +602,149 @@ export default class TemplateManager {
         immediate: true,
       });
     }
+    return template;
+  }
+
+  /** True when a template's chunks are not cut on the tile grid of its own coords.
+   *
+   * createTemplateTiles cuts one chunk per tile the image covers: the first column starts at the
+   * template's pixel offset, every later one at 0 (rows alike). Every per-tile consumer — the
+   * progress counts, the jump, the overlay — finds a tile's pixels under
+   * the chunk keyed by that tile. Until 0.87.165 a move shifted the chunk keys by the move
+   * instead of cutting them again, so after a move that was not a whole number of tiles each
+   * chunk spilled into the next tile, where its pixels were never counted (just
+   * the tile holding the template's corner was).
+   * @param {Template} template
+   * @returns {boolean}
+   * @since 0.87.165
+   */
+  isTemplateChunkGridMisaligned(template) {
+    const coords = Array.isArray(template?.coords) ? template.coords.map(Number) : null;
+    if (!coords || coords.length < 4 || !coords.every(Number.isFinite)) return false;
+    const [tx, ty, px, py] = coords;
+    for (const key of template.getChunkKeys?.() ?? []) {
+      const parts = String(key).split(',').map(Number);
+      if (parts.length < 4 || !parts.every(Number.isFinite)) continue;
+      const [ktx, kty, kpx, kpy] = parts;
+      if (kpx !== (ktx === tx ? px : 0)) return true;
+      if (kpy !== (kty === ty ? py : 0)) return true;
+    }
+    return false;
+  }
+
+  /** isTemplateChunkGridMisaligned, plus the case its keys cannot show: a chunk that sits at the
+   * right key but is wider or taller than what is left of its tile (a template inside one tile
+   * moved across a tile edge keeps its single, correctly keyed chunk). Reads chunk samples, so it
+   * runs only for templates that cover fewer tiles than their box and were never checked
+   * (templatesJSON `chunkGrid`).
+   * @param {Template} template
+   * @returns {Promise<boolean>}
+   * @since 0.87.165
+   */
+  async isTemplateChunkGridBroken(template) {
+    if (this.isTemplateChunkGridMisaligned(template)) return true;
+    const coords = Array.isArray(template?.coords) ? template.coords.map(Number) : null;
+    const width = Number(template?.imageWidth);
+    const height = Number(template?.imageHeight);
+    if (!coords || coords.length < 4 || !coords.every(Number.isFinite)) return false;
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
+    const tileSize = this.tileSize;
+    const [tx, ty, px, py] = coords;
+    const tilesX = Math.floor((px + width - 1) / tileSize) + 1;
+    const tilesY = Math.floor((py + height - 1) / tileSize) + 1;
+    const keys = template.getChunkKeys?.() ?? [];
+    if (keys.length >= tilesX * tilesY) return false;
+    for (const key of keys) {
+      const parts = String(key).split(',').map(Number);
+      if (parts.length < 4 || !parts.every(Number.isFinite)) continue;
+      const column = ((parts[0] - tx) % 2048 + 2048) % 2048;
+      const row = parts[1] - ty;
+      const maxWidth = column === 0 ? Math.min(tileSize - px, width) : Math.min(tileSize, px + width - column * tileSize);
+      const maxHeight = row === 0 ? Math.min(tileSize - py, height) : Math.min(tileSize, py + height - row * tileSize);
+      if (maxWidth <= 0 || maxHeight <= 0) return true;
+      let sample = null;
+      try {
+        sample = await template.getChunkSamples?.(key, { memorySaving: true });
+      } catch (_) {
+        sample = null;
+      }
+      if (!sample) continue;
+      if (Number(sample.width) > maxWidth || Number(sample.height) > maxHeight) return true;
+    }
+    return false;
+  }
+
+  /** Cuts a template's chunks again from its image at coords, in place: same storage key, sort
+   * order, name, flags and colour toggles. The caller removes the old overlay first and redraws
+   * and persists afterwards.
+   * @param {Template} template
+   * @param {Blob|File} file - the template's image (its top-left at coords)
+   * @param {number[]} coords - [tx, ty, px, py]
+   * @since 0.87.165
+   */
+  async rebuildTemplateChunks(template, file, coords) {
+    if (!template || !file) throw new Error('Template image unavailable.');
+    const preferBitmapTileStorage = template.persistBitmapTiles === true;
+    const createTileOptions = {
+      persistBitmapTiles: preferBitmapTileStorage,
+      keepBitmapTilesInMemory: false,
+      persistChunkSamples: template.persistChunkSamples === true || !preferBitmapTileStorage,
+      keepChunkSamplesInMemory: !preferBitmapTileStorage,
+    };
+    createTileOptions.lazyPersistChunkSamples = createTileOptions.persistChunkSamples === true
+      && createTileOptions.keepChunkSamplesInMemory === true;
+    const previousPalette = template.colorPalette ? { ...template.colorPalette } : {};
+    const previousChunked = template.chunked;
+
+    template.file = file;
+    template.coords = coords.slice(0, 4).map((value) => Math.trunc(Number(value) || 0));
+    template.tilePrefixes = new Set();
+    const {
+      templateTiles,
+      templateTilesBuffers,
+      templateChunkSamples,
+      templateChunkSampleBuffers,
+      templateTileKeys,
+    } = await template.createTemplateTiles(createTileOptions);
+
+    for (const value of Object.values(previousChunked ?? {})) value?.close?.();
+    template.chunked = {};
+    for (const key of new Set([
+      ...templateTileKeys,
+      ...Object.keys(templateTiles),
+      ...Object.keys(templateTilesBuffers),
+      ...Object.keys(templateChunkSamples),
+      ...Object.keys(templateChunkSampleBuffers),
+    ])) {
+      template.chunked[key] = null;
+    }
+    for (const value of Object.values(templateTiles)) value?.close?.();
+    template.chunkedBuffer = templateTilesBuffers;
+    template.chunkedSamples = createTileOptions.keepChunkSamplesInMemory === false ? {} : templateChunkSamples;
+    template.chunkedSamplesBuffer = templateChunkSampleBuffers;
+    template.persistBitmapTiles = createTileOptions.persistBitmapTiles === true;
+    template.persistChunkSamples = createTileOptions.persistChunkSamples === true;
+    for (const [rgb, meta] of Object.entries(previousPalette)) {
+      if (template.colorPalette?.[rgb]) template.colorPalette[rgb].enabled = meta?.enabled !== false;
+    }
+    template.storageTimeString = Date.now().toString();
+    template._tileKeysByPrefix = null;
+    template._tileKeysByPrefixVersion = null;
+    template._chunkDefaceFlags?.clear?.();
+
+    const templateStore = this.templatesJSON?.templates?.[template.storageKey];
+    if (templateStore) {
+      templateStore.coords = template.coords.join(', ');
+      templateStore.width = Number.isFinite(template.imageWidth) ? template.imageWidth : templateStore.width;
+      templateStore.height = Number.isFinite(template.imageHeight) ? template.imageHeight : templateStore.height;
+      templateStore.tileKeys = templateTileKeys;
+      templateStore.palette = template.colorPalette;
+      templateStore.deface = Math.max(0, Number(template.defacePixelCount) || 0);
+      delete templateStore.tiles;
+      delete templateStore.samples;
+      templateStore.chunkGrid = 1;
+    }
+    this.clearTileProgress(template);
     return template;
   }
 

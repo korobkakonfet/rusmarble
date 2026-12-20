@@ -1,5 +1,6 @@
 import { CUSTOM_LAYOUT_THEME } from './customTheme.js';
 import { applyWidePalette } from './utils.js';
+import { PENDING_CHECK_REFRESH_EVENT } from './pendingPaintCheck.js';
 
 /**
  * Builds the User Settings section of the overlay.
@@ -502,6 +503,15 @@ export function buildUserSettingsSection({
               instance.handleDisplayStatus("Error Map is now Hidden.");
               removeLayer("error");
             };
+          });
+        }).buildElement()
+        .addCheckbox({'id': 'bm-mark-wrong-pending', 'textContent': t('settings.markWrongPending'), 'title': t('settings.markWrongPending.title'), 'checked': templateManager.userSettings?.markWrongPendingPixels === true}, (instance, label, checkbox) => {
+          label.title = t('settings.markWrongPending.title');
+          checkbox.addEventListener('change', async () => {
+            templateManager.userSettings.markWrongPendingPixels = checkbox.checked;
+            document.dispatchEvent(new CustomEvent(PENDING_CHECK_REFRESH_EVENT));
+            instance.handleDisplayStatus(checkbox.checked ? t('settings.markWrongPending.on') : t('settings.markWrongPending.off'));
+            await templateManager.storeUserSettings();
           });
         }).buildElement()
         .addCheckbox({'id': 'bm-show-only-enabled-colors-on-error-map', 'textContent': t('settings.onlyEnabledColorsOnErrorMap'), 'checked': templateManager.isErrorMapOnlyEnabledColorsShown()}, (instance, label, checkbox) => {

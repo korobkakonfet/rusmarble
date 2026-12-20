@@ -796,12 +796,34 @@ export default class ApiManager {
 
   /** Whether the card's text is light (a theme with light text on a dark card). The flag's
    * washed-out layer must then be dark, whatever `data-theme` says: custom and site themes
-   * have light text without being marked dark. Read from the painter's name, the most
-   * prominent text, falling back to the card's own colour.
+   * have light text without being marked dark. Read from the theme's text and surface tokens,
+   * falling back to the painter's name.
    */
   #cardHasLightText(card) {
+    // The theme's own text and surface colours decide it. The painter's name is a poor sample:
+    // coloured nicknames (red, purple...) and name effects read as "dark text" on a dark theme.
+    const probe = document.createElement('span');
+    probe.setAttribute('data-rm-fx', '1'); // ignored by the pixel-info observer
+    probe.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none;'
+      + 'color:var(--color-base-content);background-color:var(--color-base-100);';
+    card.appendChild(probe);
+    let text = null;
+    let surface = null;
+    try {
+      const style = getComputedStyle(probe);
+      text = this.#cssColorLuminance(style.color);
+      surface = this.#cssColorLuminance(style.backgroundColor);
+    } finally {
+      probe.remove();
+    }
+    if (text !== null && surface !== null && Math.abs(text - surface) > 0.15) return text > surface;
+    if (text !== null) return text > 0.55;
     const sample = card.querySelector('.selected-pixel span.inline-block') || card;
-    const color = getComputedStyle(sample).color;
+    return (this.#cssColorLuminance(getComputedStyle(sample).color) ?? 0) > 0.55;
+  }
+
+  /** Relative luminance (0..1) of any CSS colour, or null when it is transparent/unreadable. */
+  #cssColorLuminance(color) {
     try {
       // Canvas resolves any CSS colour (oklch, oklab, color-mix) to sRGB.
       this.flagToneCanvas ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
@@ -811,10 +833,10 @@ export default class ApiManager {
       context.fillStyle = color;
       context.fillRect(0, 0, 1, 1);
       const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
-      if (a === 0) return false;
-      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.55;
+      if (a === 0) return null;
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
