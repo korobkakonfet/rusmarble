@@ -438,7 +438,10 @@ export const renderSampleDataToImage = ({
 
   for (let index = 0; index < sampleData.count; index++) {
     const alpha = sampleData.a[index];
-    if (alpha < 1) continue;
+    // Same cut as the palette and progress counts: fainter pixels are not part of the template.
+    // Drawn anyway, one with alpha 1 is taken for the GPU overlay's erase marker below and shows
+    // up as an X.
+    if (alpha < 64) continue;
     const baseX = sampleData.x[index] * safeDrawSize;
     const baseY = sampleData.y[index] * safeDrawSize;
     const baseOffset = baseY * safeResultWidth + baseX;
