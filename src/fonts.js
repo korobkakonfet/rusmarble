@@ -1,12 +1,13 @@
-// Fonts bundled into the userscript. esbuild inlines `.ttf` imports as data: URLs
+// Fonts bundled into the userscript. esbuild inlines `.woff2` imports as data: URLs
 // (see the `loader` option in build/build.js), so no network request is needed.
-import ruxpixelPantinUrl from './fonts/RuxpixelPantin.ttf';
-import ruspixelPantin2Url from './fonts/RuspixelPantin2.ttf';
+// They are lossless WOFF2 copies of the .ttf originals next to them, at about a sixth of the size.
+import ruxpixelPantinUrl from './fonts/RuxpixelPantin.woff2';
+import ruspixelPantin2Url from './fonts/RuspixelPantin2.woff2';
 
 /** Font families registered by the userscript, usable via `font-family` in CSS. */
 export const BUNDLED_FONTS = [
-  { family: 'RuxpixelPantin', url: ruxpixelPantinUrl, format: 'truetype' },
-  { family: 'RuspixelPantin2', url: ruspixelPantin2Url, format: 'truetype' },
+  { family: 'RuxpixelPantin', url: ruxpixelPantinUrl, format: 'woff2' },
+  { family: 'RuspixelPantin2', url: ruspixelPantin2Url, format: 'woff2' },
 ];
 
 /** Builds the `@font-face` rules for every bundled font.

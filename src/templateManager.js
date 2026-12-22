@@ -14,6 +14,9 @@ import {
   mergeTemplateExampleReservoir,
   decodeChunkSampleBuffer,
   readChunkSampleHeader,
+  readChunkSourceHash,
+  isCompactChunk,
+  areBytesEqual,
   renderSampleDataToImage,
   extractSubSampleData,
   TEMPLATE_CHUNK_SAMPLE_FLAG_DEFACE,
@@ -46,6 +49,13 @@ const OVERLAY_HIRES_PAD_RATIO = 0.5;
 const OVERLAY_HIRES_MIN_PAD_PX = 64;
 /** Floor for the low-res raster's fade, so sparse masks (dot: 1/9) stay visible zoomed out. */
 const OVERLAY_LOWRES_MIN_ALPHA = 0.35;
+
+/** Old-format templates are converted once the page has settled after loading. */
+const STORAGE_CONVERSION_DELAY_MS = 20000;
+const waitForIdle = () => new Promise((resolve) => {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(() => resolve(), { timeout: 200 });
+  else setTimeout(resolve, 50);
+});
 
 const DEFAULT_TRANSPARENT_ERASE_COLOR = '#ff0000';
 /** Max characters per stored buffer slice. GM.setValue rides Chrome's extension messaging
@@ -456,17 +466,31 @@ export default class TemplateManager {
     });
     const timeArchiveMeta = normalizeTimeArchiveMeta(options?.timeArchiveMeta);
     template.timeArchiveMeta = timeArchiveMeta;
-    const preferBitmapTileStorage = options?.preferBitmapTileStorage === true || options?.remote === true;
+    // Server templates used to be stored as PNGs of their tiles drawn at shreadSize (up to
+    // 5000x5000 each), rendered on the main thread and decoded back into samples on first use:
+    // ~20x slower to create than storing the samples. They keep only the compact chunks in memory,
+    // since most of them are off at any time.
+    const isRemote = options?.remote === true;
+    const preferBitmapTileStorage = options?.preferBitmapTileStorage === true;
     const createTileOptions = {
       persistBitmapTiles: options?.persistBitmapTiles ?? preferBitmapTileStorage,
       keepBitmapTilesInMemory: options?.keepBitmapTilesInMemory ?? false,
       persistChunkSamples: options?.persistChunkSamples ?? !preferBitmapTileStorage,
-      keepChunkSamplesInMemory: options?.keepChunkSamplesInMemory ?? !preferBitmapTileStorage,
+      keepChunkSamplesInMemory: options?.keepChunkSamplesInMemory ?? (!preferBitmapTileStorage && !isRemote),
+      trackSource: isRemote,
+      // Copies this one replaces at the same position: tiles cut from the same pixels are taken over.
+      reuseChunk: options?.reuseChunksFrom?.length
+        ? (tileKey) => options.reuseChunksFrom
+          .map((other) => other.getRawChunkBuffer(tileKey))
+          .find((bytes) => readChunkSourceHash(bytes))
+        : null,
     };
+    // The workers hand the chunks back already encoded and a compact chunk is ~1 byte per pixel, so
+    // keeping it beats encoding it again on the main thread at save time.
     createTileOptions.lazyPersistChunkSamples = (
       createTileOptions.persistChunkSamples === true
       && createTileOptions.keepChunkSamplesInMemory === true
-      && options?.lazyPersistChunkSamples !== false
+      && options?.lazyPersistChunkSamples === true
     );
     this.largestSeenSortID++;
     template.shreadSize = this.drawMult; // Copy to template's shread Size
@@ -540,36 +564,7 @@ export default class TemplateManager {
     }
     template.enabled = templateEnabled;
     if (options?.remote) {
-      template.isRemote = true;
-      template.remoteName = options.remoteName || template.displayName;
-      template.remoteManual = options.remoteManual === true;
-      template.remoteStream = normalizeTemplateSyncStreamValue(options.remoteStream);
-      template.remoteUpdatedAt = options.remoteUpdatedAt || null;
-      template.remoteImageUpdatedAt = options.remoteImageUpdatedAt || null;
-      template.remoteFlagsCheckedAt = options.remoteFlagsCheckedAt || null;
-      template.remoteFlagsCheckedAtLocal = options.remoteFlagsCheckedAtLocal || null;
-      template.remoteCoords = Array.isArray(options.remoteCoords)
-        ? options.remoteCoords.map(Number)
-        : null;
-      template.remoteToTop = normalizeFlagValue(options.remoteToTop);
-      template.remoteToTopAt = options.remoteToTopAt || null;
-      template.remoteHighlighted = normalizeFlagValue(options.remoteHighlighted);
-      template.remoteHighlightedAt = options.remoteHighlightedAt || null;
-      template.remoteOrder = Number.isFinite(options.remoteOrder) ? options.remoteOrder : null;
-      this.templatesJSON.templates[storageKey].remote = true;
-      this.templatesJSON.templates[storageKey].remoteName = template.remoteName;
-      this.templatesJSON.templates[storageKey].remoteManual = template.remoteManual;
-      this.templatesJSON.templates[storageKey].remoteStream = template.remoteStream;
-      this.templatesJSON.templates[storageKey].remoteUpdatedAt = template.remoteUpdatedAt;
-      this.templatesJSON.templates[storageKey].remoteImageUpdatedAt = template.remoteImageUpdatedAt;
-      this.templatesJSON.templates[storageKey].remoteFlagsCheckedAt = template.remoteFlagsCheckedAt;
-      this.templatesJSON.templates[storageKey].remoteFlagsCheckedAtLocal = template.remoteFlagsCheckedAtLocal;
-      this.templatesJSON.templates[storageKey].remoteCoords = template.remoteCoords;
-      this.templatesJSON.templates[storageKey].remoteToTop = template.remoteToTop;
-      this.templatesJSON.templates[storageKey].remoteToTopAt = template.remoteToTopAt;
-      this.templatesJSON.templates[storageKey].remoteHighlighted = template.remoteHighlighted;
-      this.templatesJSON.templates[storageKey].remoteHighlightedAt = template.remoteHighlightedAt;
-      this.templatesJSON.templates[storageKey].remoteOrder = template.remoteOrder;
+      this._applyRemoteFields(template, this.templatesJSON.templates[storageKey], options);
     }
 
     // this.templatesArray = []; // Remove this to enable multiple templates (2/2)
@@ -684,15 +679,13 @@ export default class TemplateManager {
    */
   async rebuildTemplateChunks(template, file, coords) {
     if (!template || !file) throw new Error('Template image unavailable.');
-    const preferBitmapTileStorage = template.persistBitmapTiles === true;
+    // Also what moves a template stored as bitmap tiles (server templates before 0.87.168) over.
     const createTileOptions = {
-      persistBitmapTiles: preferBitmapTileStorage,
+      persistBitmapTiles: false,
       keepBitmapTilesInMemory: false,
-      persistChunkSamples: template.persistChunkSamples === true || !preferBitmapTileStorage,
-      keepChunkSamplesInMemory: !preferBitmapTileStorage,
+      persistChunkSamples: true,
+      keepChunkSamplesInMemory: template.isRemote !== true,
     };
-    createTileOptions.lazyPersistChunkSamples = createTileOptions.persistChunkSamples === true
-      && createTileOptions.keepChunkSamplesInMemory === true;
     const previousPalette = template.colorPalette ? { ...template.colorPalette } : {};
     const previousChunked = template.chunked;
 
@@ -727,9 +720,7 @@ export default class TemplateManager {
     for (const [rgb, meta] of Object.entries(previousPalette)) {
       if (template.colorPalette?.[rgb]) template.colorPalette[rgb].enabled = meta?.enabled !== false;
     }
-    template.storageTimeString = Date.now().toString();
-    template._tileKeysByPrefix = null;
-    template._tileKeysByPrefixVersion = null;
+    this._markChunksReplaced(template);
     template._chunkDefaceFlags?.clear?.();
 
     const templateStore = this.templatesJSON?.templates?.[template.storageKey];
@@ -746,6 +737,178 @@ export default class TemplateManager {
     }
     this.clearTileProgress(template);
     return template;
+  }
+
+  /** Everything keyed on a template's chunk set has to notice that it was replaced in place. */
+  _markChunksReplaced(template) {
+    template.chunkRevision = (template.chunkRevision || 0) + 1;
+    template._pendingExtractions = null;
+    // Consumers compare this string, and two replacements can fall into the same millisecond.
+    template.storageTimeString = `${Date.now()}.${template.chunkRevision}`;
+    template._tileKeysByPrefix = null;
+    template._tileKeysByPrefixVersion = null;
+  }
+
+  /** Swaps in a new version of a server template's image at the same position. Only tiles whose
+   * pixels changed are converted, built, redrawn and recounted; the rest keep their chunks, their
+   * canvases and their progress. The caller persists and redraws (skipping mounted tiles).
+   * @param {Template} template
+   * @param {Blob|File} file - the new image
+   * @param {object} remoteOptions - remote* fields, as for createTemplate
+   * @returns {Promise<Template|null>} null when the template was moved or deleted meanwhile
+   * @since 0.87.168
+   */
+  async updateTemplateImage(template, file, remoteOptions = {}) {
+    const coordsBefore = template.coords.join(',');
+    const revisionBefore = template.chunkRevision;
+    // Built apart from the live template, so a failure half way leaves it untouched.
+    const next = new Template({
+      displayName: template.displayName,
+      sortID: template.sortID,
+      file,
+      coords: template.coords.slice(),
+      tileSize: this.tileSize,
+      forcePaletteConversion: true,
+      sampleNormalizeToPalette: true,
+    });
+    next.shreadSize = this.drawMult;
+    const { templateChunkSampleBuffers, templateTileKeys, reusedTileKeys } = await next.createTemplateTiles({
+      persistBitmapTiles: false,
+      keepBitmapTilesInMemory: false,
+      persistChunkSamples: true,
+      keepChunkSamplesInMemory: false,
+      trackSource: true,
+      reuseChunk: (tileKey) => template.getRawChunkBuffer(tileKey),
+    });
+    const templateStore = this.templatesJSON?.templates?.[template.storageKey];
+    if (
+      !templateStore || !this.templatesArray.includes(template)
+      || template.coords.join(',') !== coordsBefore || template.chunkRevision !== revisionBefore
+    ) return null;
+
+    const reused = new Set(reusedTileKeys);
+    const changedKeys = new Set([...template.getChunkKeys(), ...templateTileKeys].filter((key) => !reused.has(key)));
+    const previousSamples = template.chunkedSamples ?? {};
+    const previousPalette = template.colorPalette ?? {};
+    const toggleStatus = this.getPaletteToggledStatus();
+    for (const [key, bitmap] of Object.entries(template.chunked ?? {})) {
+      if (changedKeys.has(key)) bitmap?.close?.();
+    }
+
+    template.chunked = Object.fromEntries(templateTileKeys.map((key) => [key, reused.has(key) ? template.chunked?.[key] ?? null : null]));
+    template.chunkedBuffer = {};
+    template.chunkedSamplesBuffer = templateChunkSampleBuffers;
+    template.chunkedSamples = Object.fromEntries(
+      reusedTileKeys.filter((key) => previousSamples[key]).map((key) => [key, previousSamples[key]])
+    );
+    template.persistBitmapTiles = false;
+    template.persistChunkSamples = true;
+    template.shreadSize = next.shreadSize;
+    template.imageWidth = next.imageWidth;
+    template.imageHeight = next.imageHeight;
+    template.pixelCount = next.pixelCount;
+    template.requiredPixelCount = next.requiredPixelCount;
+    template.defacePixelCount = next.defacePixelCount;
+    template.tilePrefixes = next.tilePrefixes;
+    template.colorPalette = next.colorPalette;
+    for (const [rgb, meta] of Object.entries(template.colorPalette)) {
+      meta.enabled = previousPalette[rgb] ? previousPalette[rgb].enabled !== false : (toggleStatus[rgb] ?? true);
+    }
+
+    templateStore.width = template.imageWidth;
+    templateStore.height = template.imageHeight;
+    templateStore.tileKeys = templateTileKeys;
+    templateStore.palette = template.colorPalette;
+    templateStore.deface = Math.max(0, Number(template.defacePixelCount) || 0);
+    templateStore.shreadSize = template.shreadSize;
+    templateStore.chunkGrid = 1;
+    delete templateStore.tiles;
+    delete templateStore.samples;
+    this._applyRemoteFields(template, templateStore, remoteOptions);
+
+    if (changedKeys.size) {
+      this._markChunksReplaced(template);
+      this._invalidateOverlayChunks(template, changedKeys);
+      this.clearTileProgress({ tilePrefixes: [...changedKeys].map((key) => key.split(',').slice(0, 2).join(',')) });
+    }
+    consoleLog(`Updated "${template.displayName}" in place: ${changedKeys.size} tile(s) changed, ${reused.size} kept.`);
+    return template;
+  }
+
+  /** Makes the overlay redraw some chunks of a template and leave the others mounted.
+   * @param {Template} template
+   * @param {Set<string>} tileKeys - changed, added and removed chunk keys
+   * @since 0.87.168
+   */
+  _invalidateOverlayChunks(template, tileKeys) {
+    const sortIDStr = String(template.sortID);
+    // A render in flight holds the old pixels, and would cache and mount them.
+    if (template.enabled) this.cancelActiveOverlayRender();
+    this.invalidateOverlaySortIDSignature(template.sortID);
+    for (const key of tileKeys) template._chunkDefaceFlags?.delete(key);
+
+    const fullSourceID = `BM-overlay-full-${sortIDStr}`;
+    if (Object.prototype.hasOwnProperty.call(bmCanvas.overlay ?? {}, fullSourceID)) {
+      // One canvas for the whole template: it can only be redrawn whole.
+      this.invalidateOverlayRasterCacheForTemplate(template.sortID);
+      removeLayer(null, template.sortID);
+      return;
+    }
+
+    // Cells of a chunk are named by their own corner, so match on the tile; a template has one
+    // chunk per tile.
+    const prefixes = new Set([...tileKeys].map((key) => key.split(',').slice(0, 2).join(',')));
+    const isAffected = (key) => prefixes.has(key.split(',').slice(0, 2).join(','));
+    for (const cacheKey of [...(this._overlayRasterCacheBySortID.get(sortIDStr) ?? [])]) {
+      if (!isAffected(cacheKey)) continue;
+      this._overlayRasterCache.delete(cacheKey);
+      this._unindexRasterCacheKey(cacheKey);
+    }
+    const suffix = `-${sortIDStr}`;
+    for (const sourceID of [...(this._overlayUnitMountSpec?.keys() ?? [])]) {
+      if (sourceID.endsWith(suffix) && isAffected(sourceID.slice('BM-overlay-'.length))) this._overlayUnitMountSpec.delete(sourceID);
+    }
+    const currentKeys = new Set(template.getChunkKeys());
+    const gone = [];
+    for (const key of tileKeys) {
+      const mount = this._overlayChunkMounts?.get(`${sortIDStr}|${key}`);
+      if (!mount) continue;
+      if (currentKeys.has(key)) {
+        // Stays up until its replacement is drawn over it; no layout has an empty signature.
+        mount.sig = '';
+      } else {
+        gone.push(...mount.sourceIDs);
+        this._overlayChunkMounts.delete(`${sortIDStr}|${key}`);
+      }
+    }
+    if (gone.length) removeTemplateCanvasSources(gone, 'overlay');
+    const staleErrors = Object.keys(bmCanvas.error ?? {}).filter((sourceID) => (
+      sourceID.endsWith(suffix) && isAffected(sourceID.slice('BM-error-'.length))
+    ));
+    if (staleErrors.length) removeTemplateCanvasSources(staleErrors, 'error');
+  }
+
+  /** Writes a server template's remote* metadata to the instance and its stored entry. */
+  _applyRemoteFields(template, templateStore, options) {
+    const fields = {
+      remoteName: options.remoteName || template.displayName,
+      remoteManual: options.remoteManual === true,
+      remoteStream: normalizeTemplateSyncStreamValue(options.remoteStream),
+      remoteUpdatedAt: options.remoteUpdatedAt || null,
+      remoteImageUpdatedAt: options.remoteImageUpdatedAt || null,
+      remoteFlagsCheckedAt: options.remoteFlagsCheckedAt || null,
+      remoteFlagsCheckedAtLocal: options.remoteFlagsCheckedAtLocal || null,
+      remoteCoords: Array.isArray(options.remoteCoords) ? options.remoteCoords.map(Number) : null,
+      remoteToTop: normalizeFlagValue(options.remoteToTop),
+      remoteToTopAt: options.remoteToTopAt || null,
+      remoteHighlighted: normalizeFlagValue(options.remoteHighlighted),
+      remoteHighlightedAt: options.remoteHighlightedAt || null,
+      remoteOrder: Number.isFinite(options.remoteOrder) ? options.remoteOrder : null,
+    };
+    template.isRemote = true;
+    templateStore.remote = true;
+    Object.assign(template, fields);
+    Object.assign(templateStore, fields);
   }
 
   requestListRebuild() {
@@ -1000,7 +1163,8 @@ export default class TemplateManager {
     for (const tileKey of tileKeys) {
       parts.push(`${tileKey}:${sizeOf(template.chunkedBuffer?.[tileKey])}:${sizeOf(template.chunkedSamplesBuffer?.[tileKey])}`);
     }
-    return parts.join('|');
+    // Sizes alone miss a replaced image: a dense chunk is as big as its tile whatever is in it.
+    return `${template.chunkRevision || 0}#${parts.join('|')}`;
   }
 
   /** Writes the buffer blob for every template whose buffers changed since the last write. */
@@ -1024,7 +1188,7 @@ export default class TemplateManager {
       // both smaller on disk and fast enough to run inline during a teardown flush.
       if (canUseTemplateBufferDb()) {
         try {
-          await writeTemplateBuffers(storageKey, payload);
+          await writeTemplateBuffers(storageKey, payload, { compress: !teardown });
           // Retire whatever the GM-storage era left behind for this template, so the two copies
           // cannot both count against storage.
           await this._deleteLegacyTemplateBufferKeys(storageKey);
@@ -2355,6 +2519,7 @@ export default class TemplateManager {
           } else {
             const sourceID = `BM-overlay-${tileKey}-${template.sortID}`;
             let templateTileBitmap = await template.getChunked(tileKey, currentMemorySavingMode);
+            if (!templateTileBitmap) continue; // damaged tile
             // This path renders the stored bitmap tile straight out, with no samples to filter, so
             // an erase pixel here reaches the screen whatever the canvas says. Punch the ones that
             // are already erased out of the bitmap itself; without this a chunk that fell back to
@@ -2757,201 +2922,20 @@ export default class TemplateManager {
     const templates = json.templates;
 
     if (Object.keys(templates).length > 0) {
-      for (const template in templates) {
-        if (!templates.hasOwnProperty(template)) continue;
-
-        const templateKey = template;
-        const templateValue = templates[template];
-        const templateCoords = templateValue.coords.split(',').map(Number);
-        const templateKeyArray = templateKey.split(' ');
-        const sortID = Number(templateKeyArray?.[0]);
-        const authorID = templateKeyArray?.[1] || '0';
-        const displayName = templateValue.name || `Template ${sortID || ''}`;
-        // Buffers normally live in their own storage key. Templates saved by an older version
-        // still carry them inline, so fall back to that and let the next save migrate them out.
-        const separateBuffers = await this._loadTemplateBuffers(templateKey);
-        const tilesbase64 = (separateBuffers?.tiles)
-          ?? ((templateValue.tiles && typeof templateValue.tiles === 'object') ? templateValue.tiles : {});
-        const samplesBase64 = (separateBuffers?.samples)
-          ?? ((templateValue.samples && typeof templateValue.samples === 'object') ? templateValue.samples : {});
-        if (!Object.keys(tilesbase64).length && !Object.keys(samplesBase64).length) {
-          continue;
-        }
-        const storedTileKeys = Array.isArray(templateValue.tileKeys)
-          ? templateValue.tileKeys.filter((value) => typeof value === 'string' && value)
-          : [];
-        const parsedShreadSize = Math.max(1, Number(templateValue.shreadSize) || this.drawMult);
-        const templateWorldWidth = 2048 * this.tileSize;
-        const topLeftWorldX = templateCoords[0] * this.tileSize + templateCoords[2];
-        const topLeftWorldY = templateCoords[1] * this.tileSize + templateCoords[3];
-        const persistedPalette = (templateValue.palette && typeof templateValue.palette === 'object')
-          ? templateValue.palette
-          : null;
-        const hasPersistedPalette = !!(persistedPalette && Object.keys(persistedPalette).length);
-        let inferredImageWidth = Number.isFinite(Number(templateValue.width))
-          ? Math.max(1, Math.trunc(Number(templateValue.width)))
-          : 0;
-        let inferredImageHeight = Number.isFinite(Number(templateValue.height))
-          ? Math.max(1, Math.trunc(Number(templateValue.height)))
-          : 0;
-        let requiredPixelCount = 0;
-        const paletteMap = new Map();
-
-        let chunkKeys = [...new Set([
-          ...storedTileKeys,
-          ...Object.keys(tilesbase64),
-          ...Object.keys(samplesBase64),
-        ])];
-        const chunkPlaceholders = Object.fromEntries(chunkKeys.map((key) => [key, null]));
-
-        const templateInstance = new Template({
-          displayName,
-          sortID: sortID || (this.largestSeenSortID + 1) || 0,
-          authorID: authorID || '',
-          coords: templateCoords,
-          chunked: chunkPlaceholders,
-          chunkedBuffer: { ...tilesbase64 },
-          chunkedSamples: {},
-          chunkedSamplesBuffer: { ...samplesBase64 },
-          imageWidth: inferredImageWidth > 0 ? inferredImageWidth : null,
-          imageHeight: inferredImageHeight > 0 ? inferredImageHeight : null,
-        });
-        if (templateInstance.sortID > this.largestSeenSortID) {
-          this.largestSeenSortID = templateInstance.sortID;
-        }
-        templateInstance.shreadSize = parsedShreadSize;
-        templateInstance.persistBitmapTiles = Object.keys(tilesbase64).length > 0;
-        templateInstance.persistChunkSamples = Object.keys(samplesBase64).length > 0;
-        templateInstance.enabled = templateValue.enabled ?? true;
-        templateInstance.isRemote = templateValue.remote === true;
-        templateInstance.remoteName = templateValue.remoteName ?? null;
-        templateInstance.remoteManual = templateValue.remoteManual === true;
-        templateInstance.remoteStream = normalizeTemplateSyncStreamValue(templateValue.remoteStream);
-        templateInstance.remoteUpdatedAt = templateValue.remoteUpdatedAt ?? null;
-        templateInstance.remoteImageUpdatedAt = templateValue.remoteImageUpdatedAt ?? null;
-        templateInstance.remoteFlagsCheckedAt = templateValue.remoteFlagsCheckedAt ?? null;
-        templateInstance.remoteFlagsCheckedAtLocal = templateValue.remoteFlagsCheckedAtLocal ?? null;
-        templateInstance.remoteCoords = templateValue.remoteCoords ?? null;
-        templateInstance.remoteToTop = normalizeFlagValue(templateValue.remoteToTop);
-        templateInstance.remoteToTopAt = templateValue.remoteToTopAt ?? null;
-        templateInstance.remoteHighlighted = normalizeFlagValue(templateValue.remoteHighlighted);
-        templateInstance.remoteHighlightedAt = templateValue.remoteHighlightedAt ?? null;
-        templateInstance.remoteOrder = templateValue.remoteOrder ?? null;
-        templateInstance.timeArchiveMeta = normalizeTimeArchiveMeta(templateValue.timeArchiveMeta);
-        // Its list toggle was removed (transparency is handled elsewhere), so a flag left on from
-        // before could never be switched off again.
-        templateInstance.enforceTransparentAsDeface = false;
-        delete templateValue.enforceTransparentAsDeface;
-
-        for (const tileKey of chunkKeys) {
-          const tileCoords = tileKey.split(',').map(Number);
-          if (tileCoords.length < 4 || !tileCoords.slice(0, 4).every(Number.isFinite)) {
-            continue;
-          }
-
-          let sampleData = null;
-          if (Object.prototype.hasOwnProperty.call(samplesBase64, tileKey)) {
-            sampleData = await templateInstance.getChunkSamples(tileKey, { allowBitmapFallback: false });
-          } else if (!hasPersistedPalette || inferredImageWidth <= 0 || inferredImageHeight <= 0) {
-            sampleData = await templateInstance.getChunkSamples(tileKey, { memorySaving: true });
-          }
-
-          let chunkWidth = Math.max(0, Math.trunc(Number(sampleData?.width) || 0));
-          let chunkHeight = Math.max(0, Math.trunc(Number(sampleData?.height) || 0));
-          if ((!chunkWidth || !chunkHeight) && Object.prototype.hasOwnProperty.call(tilesbase64, tileKey)) {
-            const templateBitmap = await templateInstance.getChunked(tileKey, true);
-            if (templateBitmap) {
-              chunkWidth = Math.max(1, Math.round(templateBitmap.width / parsedShreadSize));
-              chunkHeight = Math.max(1, Math.round(templateBitmap.height / parsedShreadSize));
-              templateBitmap.close?.();
-            }
-          }
-
-          const chunkWorldX = tileCoords[0] * this.tileSize + tileCoords[2];
-          const chunkWorldY = tileCoords[1] * this.tileSize + tileCoords[3];
-          const offsetX = ((chunkWorldX - topLeftWorldX) % templateWorldWidth + templateWorldWidth) % templateWorldWidth;
-          const offsetY = chunkWorldY - topLeftWorldY;
-          if (chunkWidth > 0) {
-            inferredImageWidth = Math.max(inferredImageWidth, offsetX + chunkWidth);
-          }
-          if (chunkHeight > 0 && offsetY >= 0) {
-            inferredImageHeight = Math.max(inferredImageHeight, offsetY + chunkHeight);
-          }
-
-          if (!hasPersistedPalette && sampleData) {
-            for (let index = 0; index < sampleData.count; index++) {
-              if (sampleData.a[index] < 64 || (sampleData.flags[index] & 1) === 1) continue;
-              requiredPixelCount++;
-              const colorKey = rgbToMeta.has(`${sampleData.r[index]},${sampleData.g[index]},${sampleData.b[index]}`)
-                ? `${sampleData.r[index]},${sampleData.g[index]},${sampleData.b[index]}`
-                : 'other';
-              paletteMap.set(colorKey, (paletteMap.get(colorKey) || 0) + 1);
-            }
-          }
-        }
-
-        if (inferredImageWidth > 0) {
-          templateInstance.imageWidth = inferredImageWidth;
-          templates[templateKey].width = inferredImageWidth;
-        }
-        if (inferredImageHeight > 0) {
-          templateInstance.imageHeight = inferredImageHeight;
-          templates[templateKey].height = inferredImageHeight;
-        }
-        templateInstance.pixelCount = Math.max(0, (templateInstance.imageWidth || 0) * (templateInstance.imageHeight || 0));
-        templateInstance.defacePixelCount = Math.max(0, Number(templateValue.deface) || 0);
-
-        if (hasPersistedPalette) {
-          const paletteObj = {};
-          let persistedRequiredPixelCount = 0;
-          for (const [key, meta] of Object.entries(persistedPalette)) {
-            const count = Math.max(0, Number(meta?.count) || 0);
-            paletteObj[key] = { count, enabled: meta?.enabled !== false };
-            persistedRequiredPixelCount += count;
-          }
-          templateInstance.requiredPixelCount = persistedRequiredPixelCount;
-          templateInstance.colorPalette = paletteObj;
-        } else {
-          const paletteObj = {};
-          for (const [key, count] of paletteMap.entries()) {
-            paletteObj[key] = { count, enabled: true };
-          }
-          templateInstance.requiredPixelCount = requiredPixelCount;
-          templateInstance.colorPalette = paletteObj;
-        }
-
+      const failedNames = [];
+      for (const templateKey of Object.keys(templates)) {
+        // One unreadable template must not keep the ones after it from loading. Its entry and
+        // buffers stay in storage.
         try {
-          chunkKeys.forEach((key) => {
-            templateInstance.tilePrefixes?.add(key.split(',').slice(0, 2).join(','));
-          });
-        } catch (_) {}
-
-        try {
-          const persisted = templates?.[templateKey]?.palette;
-          if (persisted) {
-            for (const [rgb, meta] of Object.entries(persisted)) {
-              if (!templateInstance.colorPalette[rgb]) {
-                templateInstance.colorPalette[rgb] = { count: meta?.count || 0, enabled: !!meta?.enabled };
-              } else {
-                templateInstance.colorPalette[rgb].enabled = !!meta?.enabled;
-              }
-            }
-          }
-        } catch (_) {}
-
-        templateInstance.storageKey = templateKey;
-        this.templatesArray.push(templateInstance);
-        if (separateBuffers) {
-          // Came from its own key and is byte-identical to what is stored, so record the
-          // fingerprint now and the next save will skip rewriting it. Templates loaded from the
-          // old inline format are deliberately left unrecorded so they migrate on first save.
-          if (!this._persistedBufferFingerprints) this._persistedBufferFingerprints = new Map();
-          this._persistedBufferFingerprints.set(
-            templateKey,
-            this._getTemplateBufferFingerprint(templateInstance)
-          );
+          await this.#loadStoredTemplate(templates, templateKey);
+        } catch (error) {
+          const name = templates[templateKey]?.name || templateKey;
+          failedNames.push(name);
+          noteOverlayIssue(`Could not load template "${name}"`, error);
         }
-        this._schedulePrewarm(templateInstance);
+      }
+      if (failedNames.length) {
+        this.overlay?.handleDisplayError?.(`Could not load: ${failedNames.join(', ')}. The saved data is damaged; the other templates are not affected.`);
       }
 
       try {
@@ -2961,7 +2945,325 @@ export default class TemplateManager {
         window.postMessage({ source: 'blue-marble', bmEvent: 'bm-rebuild-template-list' }, '*');
       } catch (_) {}
       this._createOverlayAfterMapReady();
+      this._scheduleStorageConversion();
     }
+  }
+
+  async #loadStoredTemplate(templates, templateKey) {
+    const templateValue = templates[templateKey];
+    const templateCoords = templateValue.coords.split(',').map(Number);
+    const templateKeyArray = templateKey.split(' ');
+    const sortID = Number(templateKeyArray?.[0]);
+    const authorID = templateKeyArray?.[1] || '0';
+    const displayName = templateValue.name || `Template ${sortID || ''}`;
+    // Buffers normally live in their own storage key. Templates saved by an older version
+    // still carry them inline, so fall back to that and let the next save migrate them out.
+    const separateBuffers = await this._loadTemplateBuffers(templateKey);
+    const tilesbase64 = (separateBuffers?.tiles)
+      ?? ((templateValue.tiles && typeof templateValue.tiles === 'object') ? templateValue.tiles : {});
+    const samplesBase64 = (separateBuffers?.samples)
+      ?? ((templateValue.samples && typeof templateValue.samples === 'object') ? templateValue.samples : {});
+    if (!Object.keys(tilesbase64).length && !Object.keys(samplesBase64).length) {
+      return;
+    }
+    const storedTileKeys = Array.isArray(templateValue.tileKeys)
+      ? templateValue.tileKeys.filter((value) => typeof value === 'string' && value)
+      : [];
+    const parsedShreadSize = Math.max(1, Number(templateValue.shreadSize) || this.drawMult);
+    const templateWorldWidth = 2048 * this.tileSize;
+    const topLeftWorldX = templateCoords[0] * this.tileSize + templateCoords[2];
+    const topLeftWorldY = templateCoords[1] * this.tileSize + templateCoords[3];
+    const persistedPalette = (templateValue.palette && typeof templateValue.palette === 'object')
+      ? templateValue.palette
+      : null;
+    const hasPersistedPalette = !!(persistedPalette && Object.keys(persistedPalette).length);
+    let inferredImageWidth = Number.isFinite(Number(templateValue.width))
+      ? Math.max(1, Math.trunc(Number(templateValue.width)))
+      : 0;
+    let inferredImageHeight = Number.isFinite(Number(templateValue.height))
+      ? Math.max(1, Math.trunc(Number(templateValue.height)))
+      : 0;
+    let requiredPixelCount = 0;
+    const paletteMap = new Map();
+
+    let chunkKeys = [...new Set([
+      ...storedTileKeys,
+      ...Object.keys(tilesbase64),
+      ...Object.keys(samplesBase64),
+    ])];
+    const chunkPlaceholders = Object.fromEntries(chunkKeys.map((key) => [key, null]));
+
+    const templateInstance = new Template({
+      displayName,
+      sortID: sortID || (this.largestSeenSortID + 1) || 0,
+      authorID: authorID || '',
+      coords: templateCoords,
+      chunked: chunkPlaceholders,
+      chunkedBuffer: { ...tilesbase64 },
+      chunkedSamples: {},
+      chunkedSamplesBuffer: { ...samplesBase64 },
+      imageWidth: inferredImageWidth > 0 ? inferredImageWidth : null,
+      imageHeight: inferredImageHeight > 0 ? inferredImageHeight : null,
+    });
+    if (templateInstance.sortID > this.largestSeenSortID) {
+      this.largestSeenSortID = templateInstance.sortID;
+    }
+    templateInstance.shreadSize = parsedShreadSize;
+    templateInstance.persistBitmapTiles = Object.keys(tilesbase64).length > 0;
+    templateInstance.persistChunkSamples = Object.keys(samplesBase64).length > 0;
+    templateInstance.enabled = templateValue.enabled ?? true;
+    templateInstance.isRemote = templateValue.remote === true;
+    templateInstance.remoteName = templateValue.remoteName ?? null;
+    templateInstance.remoteManual = templateValue.remoteManual === true;
+    templateInstance.remoteStream = normalizeTemplateSyncStreamValue(templateValue.remoteStream);
+    templateInstance.remoteUpdatedAt = templateValue.remoteUpdatedAt ?? null;
+    templateInstance.remoteImageUpdatedAt = templateValue.remoteImageUpdatedAt ?? null;
+    templateInstance.remoteFlagsCheckedAt = templateValue.remoteFlagsCheckedAt ?? null;
+    templateInstance.remoteFlagsCheckedAtLocal = templateValue.remoteFlagsCheckedAtLocal ?? null;
+    templateInstance.remoteCoords = templateValue.remoteCoords ?? null;
+    templateInstance.remoteToTop = normalizeFlagValue(templateValue.remoteToTop);
+    templateInstance.remoteToTopAt = templateValue.remoteToTopAt ?? null;
+    templateInstance.remoteHighlighted = normalizeFlagValue(templateValue.remoteHighlighted);
+    templateInstance.remoteHighlightedAt = templateValue.remoteHighlightedAt ?? null;
+    templateInstance.remoteOrder = templateValue.remoteOrder ?? null;
+    templateInstance.timeArchiveMeta = normalizeTimeArchiveMeta(templateValue.timeArchiveMeta);
+    // Its list toggle was removed (transparency is handled elsewhere), so a flag left on from
+    // before could never be switched off again.
+    templateInstance.enforceTransparentAsDeface = false;
+    delete templateValue.enforceTransparentAsDeface;
+
+    for (const tileKey of chunkKeys) {
+      const tileCoords = tileKey.split(',').map(Number);
+      if (tileCoords.length < 4 || !tileCoords.slice(0, 4).every(Number.isFinite)) {
+        continue;
+      }
+
+      let sampleData = null;
+      // Only the chunk's size is needed when the palette is stored, and that is in its header:
+      // decoding every chunk of every template here is what they would all pay at startup.
+      const header = hasPersistedPalette && Object.prototype.hasOwnProperty.call(samplesBase64, tileKey)
+        ? readChunkSampleHeader(templateInstance.getRawChunkBuffer(tileKey))
+        : null;
+      if (header) {
+        sampleData = header;
+      } else if (Object.prototype.hasOwnProperty.call(samplesBase64, tileKey)) {
+        sampleData = await templateInstance.getChunkSamples(tileKey, { allowBitmapFallback: false });
+      } else if (!hasPersistedPalette || inferredImageWidth <= 0 || inferredImageHeight <= 0) {
+        sampleData = await templateInstance.getChunkSamples(tileKey, { memorySaving: true });
+      }
+
+      let chunkWidth = Math.max(0, Math.trunc(Number(sampleData?.width) || 0));
+      let chunkHeight = Math.max(0, Math.trunc(Number(sampleData?.height) || 0));
+      if ((!chunkWidth || !chunkHeight) && Object.prototype.hasOwnProperty.call(tilesbase64, tileKey)) {
+        const templateBitmap = await templateInstance.getChunked(tileKey, true);
+        if (templateBitmap) {
+          chunkWidth = Math.max(1, Math.round(templateBitmap.width / parsedShreadSize));
+          chunkHeight = Math.max(1, Math.round(templateBitmap.height / parsedShreadSize));
+          templateBitmap.close?.();
+        }
+      }
+
+      const chunkWorldX = tileCoords[0] * this.tileSize + tileCoords[2];
+      const chunkWorldY = tileCoords[1] * this.tileSize + tileCoords[3];
+      const offsetX = ((chunkWorldX - topLeftWorldX) % templateWorldWidth + templateWorldWidth) % templateWorldWidth;
+      const offsetY = chunkWorldY - topLeftWorldY;
+      if (chunkWidth > 0) {
+        inferredImageWidth = Math.max(inferredImageWidth, offsetX + chunkWidth);
+      }
+      if (chunkHeight > 0 && offsetY >= 0) {
+        inferredImageHeight = Math.max(inferredImageHeight, offsetY + chunkHeight);
+      }
+
+      if (!hasPersistedPalette && sampleData) {
+        for (let index = 0; index < sampleData.count; index++) {
+          if (sampleData.a[index] < 64 || (sampleData.flags[index] & 1) === 1) continue;
+          requiredPixelCount++;
+          const colorKey = rgbToMeta.has(`${sampleData.r[index]},${sampleData.g[index]},${sampleData.b[index]}`)
+            ? `${sampleData.r[index]},${sampleData.g[index]},${sampleData.b[index]}`
+            : 'other';
+          paletteMap.set(colorKey, (paletteMap.get(colorKey) || 0) + 1);
+        }
+      }
+    }
+
+    if (inferredImageWidth > 0) {
+      templateInstance.imageWidth = inferredImageWidth;
+      templates[templateKey].width = inferredImageWidth;
+    }
+    if (inferredImageHeight > 0) {
+      templateInstance.imageHeight = inferredImageHeight;
+      templates[templateKey].height = inferredImageHeight;
+    }
+    templateInstance.pixelCount = Math.max(0, (templateInstance.imageWidth || 0) * (templateInstance.imageHeight || 0));
+    templateInstance.defacePixelCount = Math.max(0, Number(templateValue.deface) || 0);
+
+    if (hasPersistedPalette) {
+      const paletteObj = {};
+      let persistedRequiredPixelCount = 0;
+      for (const [key, meta] of Object.entries(persistedPalette)) {
+        const count = Math.max(0, Number(meta?.count) || 0);
+        paletteObj[key] = { count, enabled: meta?.enabled !== false };
+        persistedRequiredPixelCount += count;
+      }
+      templateInstance.requiredPixelCount = persistedRequiredPixelCount;
+      templateInstance.colorPalette = paletteObj;
+    } else {
+      const paletteObj = {};
+      for (const [key, count] of paletteMap.entries()) {
+        paletteObj[key] = { count, enabled: true };
+      }
+      templateInstance.requiredPixelCount = requiredPixelCount;
+      templateInstance.colorPalette = paletteObj;
+    }
+
+    try {
+      chunkKeys.forEach((key) => {
+        templateInstance.tilePrefixes?.add(key.split(',').slice(0, 2).join(','));
+      });
+    } catch (_) {}
+
+    try {
+      const persisted = templates?.[templateKey]?.palette;
+      if (persisted) {
+        for (const [rgb, meta] of Object.entries(persisted)) {
+          if (!templateInstance.colorPalette[rgb]) {
+            templateInstance.colorPalette[rgb] = { count: meta?.count || 0, enabled: !!meta?.enabled };
+          } else {
+            templateInstance.colorPalette[rgb].enabled = !!meta?.enabled;
+          }
+        }
+      }
+    } catch (_) {}
+
+    templateInstance.storageKey = templateKey;
+    this.templatesArray.push(templateInstance);
+    if (separateBuffers) {
+      // Came from its own key and is byte-identical to what is stored, so record the
+      // fingerprint now and the next save will skip rewriting it. Templates loaded from the
+      // old inline format are deliberately left unrecorded so they migrate on first save.
+      if (!this._persistedBufferFingerprints) this._persistedBufferFingerprints = new Map();
+      this._persistedBufferFingerprints.set(
+        templateKey,
+        this._getTemplateBufferFingerprint(templateInstance)
+      );
+    }
+    this._schedulePrewarm(templateInstance);
+  }
+
+  /** Moves templates stored in an older format over to compact chunks, one at a time while the page
+   * is idle. */
+  _scheduleStorageConversion(delayMs = STORAGE_CONVERSION_DELAY_MS) {
+    if (this._storageConversionTimer) clearTimeout(this._storageConversionTimer);
+    this._storageConversionTimer = setTimeout(() => {
+      this._storageConversionTimer = null;
+      this.convertStoredTemplates().catch((error) => consoleWarn('Template storage conversion stopped.', error));
+    }, delayMs);
+  }
+
+  /** @returns {Promise<{converted: number, kept: number}>} kept: old templates left as they were. */
+  async convertStoredTemplates() {
+    const result = { converted: 0, kept: 0 };
+    if (this._storageConversionRunning || !canUseTemplateBufferDb() || !templateWorkerManager.canUseWorkers()) return result;
+    this._storageConversionRunning = true;
+    try {
+      for (const template of [...this.templatesArray]) {
+        if (!this._hasOldStorageFormat(template)) continue;
+        let converted = false;
+        try {
+          converted = await this._convertTemplateStorage(template);
+        } catch (error) {
+          consoleWarn(`Could not convert the storage of "${template.displayName}"; keeping it as it is.`, error);
+        }
+        result[converted ? 'converted' : 'kept'] += 1;
+      }
+    } finally {
+      this._storageConversionRunning = false;
+    }
+    if (result.converted) {
+      this.overlay?.handleDisplayStatus?.(`Moved ${result.converted} template${result.converted === 1 ? '' : 's'} to the new storage format.`);
+    }
+    return result;
+  }
+
+  _hasOldStorageFormat(template) {
+    if (Object.keys(template?.chunkedBuffer ?? {}).length) return true;
+    return Object.keys(template?.chunkedSamplesBuffer ?? {}).some((key) => {
+      const bytes = template.getRawChunkBuffer(key);
+      return bytes && !isCompactChunk(bytes);
+    });
+  }
+
+  /** The old data is let go only after every chunk was converted and the result is stored. */
+  async _convertTemplateStorage(template) {
+    const { storageKey, chunkRevision } = template;
+    const tileKeys = template.getChunkKeys();
+    const layout = `${template.coords.join(',')}|${tileKeys.join('|')}`;
+    const isUnchanged = () => this.templatesArray.includes(template)
+      && template.chunkRevision === chunkRevision
+      && `${template.coords.join(',')}|${template.getChunkKeys().join('|')}` === layout;
+
+    const samples = {};
+    let changed = Object.keys(template.chunkedBuffer ?? {}).length > 0;
+    for (const tileKey of tileKeys) {
+      await waitForIdle();
+      if (!isUnchanged()) return false;
+      const sampleBytes = template.getRawChunkBuffer(tileKey);
+      if (sampleBytes && isCompactChunk(sampleBytes)) {
+        samples[tileKey] = sampleBytes;
+        continue;
+      }
+      const pngBytes = sampleBytes ? null : template.getChunkBufferBytes(tileKey);
+      if (!sampleBytes && !pngBytes) return false;
+      const converted = await templateWorkerManager.runTask('compactStoredChunk', {
+        sampleBytes, pngBytes, shreadSize: template.shreadSize,
+      });
+      if (!(converted?.bytes instanceof Uint8Array)) return false;
+      samples[tileKey] = converted.bytes;
+      if (converted.compact) changed = true;
+    }
+    if (!changed || !isUnchanged() || !(await this._isStoredCopyCurrent(template)) || !isUnchanged()) return false;
+
+    await writeTemplateBuffers(storageKey, { tiles: {}, samples });
+    if (!isUnchanged()) return false; // whoever changed it stores (or deleted) it after this write
+
+    template.chunkedSamplesBuffer = samples;
+    template.chunkedBuffer = {};
+    template.chunked = Object.fromEntries(tileKeys.map((key) => [key, null]));
+    template.persistBitmapTiles = false;
+    template.persistChunkSamples = true;
+    const templateStore = this.templatesJSON?.templates?.[storageKey];
+    delete templateStore?.tiles;
+    delete templateStore?.samples;
+    // Written once more if a save of the old data slipped in meanwhile; otherwise a cheap repeat.
+    await this._persistChangedTemplateBuffers();
+    return true;
+  }
+
+  /** Whether storage still holds what this tab loaded. Another tab may have moved, updated or
+   * deleted the template since, and its version must not be overwritten.
+   */
+  async _isStoredCopyCurrent(template) {
+    let metadata = await GM.getValue('bmTemplates', null);
+    if (typeof metadata === 'string') metadata = JSON.parse(metadata);
+    const entry = metadata?.templates?.[template.storageKey];
+    if (!entry || String(entry.coords).split(',').map(Number).join(',') !== template.coords.join(',')) return false;
+    const stored = await readTemplateBuffers(template.storageKey);
+    if (!stored) return false;
+    const isSame = (saved, current) => {
+      if (!saved) return true; // samples worked out in this tab and not saved yet
+      if (!(saved instanceof Uint8Array)) return true; // base64 of the oldest saves
+      return areBytesEqual(saved, current);
+    };
+    const keys = new Set([...Object.keys(stored.tiles), ...Object.keys(stored.samples)]);
+    const currentKeys = template.getChunkKeys();
+    if (keys.size !== currentKeys.length) return false;
+    for (const key of currentKeys) {
+      if (!keys.has(key)
+        || !isSame(stored.tiles[key], template.getChunkBufferBytes(key))
+        || !isSame(stored.samples[key], template.getRawChunkBuffer(key))) return false;
+      await sleep(0);
+    }
+    return true;
   }
 
   /** Parses the OSU! Place JSON object

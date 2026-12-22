@@ -35,10 +35,29 @@ const safeCall = (fn) => {
 const normalizeFlag = (value) => value === true || value === 'true' || value === 1 || value === '1';
 const SYNC_TIMEOUT_MS = 180000;
 
-const withTimeout = (promise, label) => new Promise((resolve, reject) => {
+// Metas of templates added by name are read before anything is updated, so one that never answers
+// must not hold all the others up for the full timeout.
+const MANUAL_META_TIMEOUT_MS = 20000;
+// The background check runs for everyone every half minute, so it does not ask for all at once.
+const MANUAL_META_POLL_CONCURRENCY = 24;
+
+/** Promise.all over `items` with at most `limit` calls of `fn` running at once. */
+const mapWithLimit = async (items, limit, fn) => {
+  const results = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]);
+    }
+  }));
+  return results;
+};
+
+const withTimeout = (promise, label, timeoutMs = SYNC_TIMEOUT_MS) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => {
-    reject(new Error(`${label} timed out after ${SYNC_TIMEOUT_MS}ms`));
-  }, SYNC_TIMEOUT_MS);
+    reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
   promise.then((result) => {
     clearTimeout(timer);
     resolve(result);
@@ -95,8 +114,8 @@ export function createTemplateSync({
       try { statusHandler(fullMessage); } catch (_) {}
     }
   };
-  const gmRequestWithTimeout = (url, responseType, label) =>
-    withTimeout(gmRequest(url, responseType), label ?? `Request ${url}`);
+  const gmRequestWithTimeout = (url, responseType, label, timeoutMs) =>
+    withTimeout(gmRequest(url, responseType), label ?? `Request ${url}`, timeoutMs);
   const assertResponseOk = (response, label) => {
     const status = response?.status;
     if (Number.isFinite(status) && status >= 400) {
@@ -302,13 +321,29 @@ export function createTemplateSync({
     }, [])
   );
 
+  const manualEntryKey = ({ templateName, stream }) => `${stream}:${templateName}`;
+
+  /** Entries of several manual templates, in order: `{ manual, entryMeta }`, entryMeta null when
+   * unavailable. `known` holds entries read a moment ago, which are not asked for again.
+   */
+  const fetchManualTemplateEntries = (manuals, { known = null, limit = manuals.length } = {}) => mapWithLimit(
+    manuals,
+    limit,
+    async (manual) => ({
+      manual,
+      entryMeta: known?.has(manualEntryKey(manual))
+        ? known.get(manualEntryKey(manual))
+        : await fetchManualTemplateEntry(manual, MANUAL_META_TIMEOUT_MS),
+    })
+  );
+
   /** Reads a manual template's meta and shapes it like a stream-listing entry, so the regular
    * timestamp comparison and sync path can consume it unchanged. Returns null when unavailable.
    */
-  const fetchManualTemplateEntry = async ({ templateName, stream }) => {
+  const fetchManualTemplateEntry = async ({ templateName, stream }, timeoutMs) => {
     const label = `Template meta "${templateName}" (${stream})`;
     try {
-      const response = await gmRequestWithTimeout(getTemplateMetaUrl(templateName, stream), 'json', label);
+      const response = await gmRequestWithTimeout(getTemplateMetaUrl(templateName, stream), 'json', label, timeoutMs);
       assertResponseOk(response, label);
       const meta = getResponseData(response, label) ?? {};
       // Deleted in the bot: the server keeps its record, marked deleted.
@@ -805,8 +840,11 @@ export function createTemplateSync({
       // Manually added templates may be missing from the listing while still resolving by name;
       // poll those individually so their updates aren't invisible here.
       let convertedDeleted = false;
-      for (const manual of collectUnlistedManualTemplates(listedKeys)) {
-        const entry = await fetchManualTemplateEntry(manual);
+      const polledManualEntries = await fetchManualTemplateEntries(
+        collectUnlistedManualTemplates(listedKeys),
+        { limit: MANUAL_META_POLL_CONCURRENCY }
+      );
+      for (const { manual, entryMeta: entry } of polledManualEntries) {
         if (entry?.['deleted'] === true) {
           if (keepsDeletedRemoteTemplates()) {
             convertRemoteToLocal(manual.template);
@@ -882,6 +920,7 @@ export function createTemplateSync({
         autoSyncInFlight = true;
         try {
           await syncTemplatesFromServer({
+            knownManualEntries: new Map(polledManualEntries.map(({ manual, entryMeta }) => [manualEntryKey(manual), entryMeta])),
             onStatus: autoSyncOnStatus,
             onError: autoSyncOnError,
             syncToggleList: autoSyncSyncToggleList,
@@ -1324,7 +1363,38 @@ export function createTemplateSync({
       // its own error.
       const prefetched = takePrefetchedPayload(normalizedStream, trimmedName);
       const payload = await (prefetched ? prefetched.catch(fetchPayload) : fetchPayload());
-      const created = await templateManager.createTemplate(
+      const templatesToReplace = replaceExistingMatches ? matchingTemplates : matchingRemoteTemplates;
+      const remoteFields = {
+        remoteName: trimmedName,
+        remoteManual: remoteManual || existingRemoteManual,
+        remoteStream: normalizedStream,
+        remoteCoords: payload.coords,
+        remoteUpdatedAt: payload.updatedAt,
+        remoteImageUpdatedAt: payload.imageUpdatedAt,
+        remoteToTop: payload.toTop,
+        remoteToTopAt: payload.toTopAt,
+        remoteHighlighted: payload.highlighted,
+        remoteHighlightedAt: payload.highlightedAt,
+        remoteOrder: payload.order,
+      };
+      // A new image at the same position goes into the template already there, which touches only
+      // the tiles that changed. Anything else is built anew and replaces the old copies.
+      const updateTarget = templatesToReplace.length === 1
+        && matchingRemoteTemplates[0] === templatesToReplace[0]
+        && templatesToReplace[0].displayName === trimmedName
+        && Array.isArray(templatesToReplace[0].coords)
+        && payload.coords.every((value, index) => value === Number(templatesToReplace[0].coords[index]))
+        ? templatesToReplace[0]
+        : null;
+      let updated = null;
+      if (updateTarget) {
+        try {
+          updated = await templateManager.updateTemplateImage(updateTarget, payload.file, remoteFields);
+        } catch (err) {
+          logSync(`Could not update "${trimmedName}" in place; rebuilding it.`, { level: 'warn', err });
+        }
+      }
+      const created = updated ?? await templateManager.createTemplate(
         payload.file,
         trimmedName,
         payload.coords,
@@ -1332,18 +1402,9 @@ export function createTemplateSync({
           convertToPalette: true,
           normalizeSamplesToPalette: true,
           remote: true,
-          remoteName: trimmedName,
-          remoteManual: remoteManual || existingRemoteManual,
-          remoteStream: normalizedStream,
-          remoteCoords: payload.coords,
-          remoteUpdatedAt: payload.updatedAt,
-          remoteImageUpdatedAt: payload.imageUpdatedAt,
-          remoteToTop: payload.toTop,
-          remoteToTopAt: payload.toTopAt,
-          remoteHighlighted: payload.highlighted,
-          remoteHighlightedAt: payload.highlightedAt,
-          remoteOrder: payload.order,
+          ...remoteFields,
           enabled: preferredTemplate ? existingEnabled : defaultEnabled,
+          reuseChunksFrom: templatesToReplace,
           deferPersist: true,
           deferListRebuild: true,
           deferOverlayRefresh: true,
@@ -1356,7 +1417,7 @@ export function createTemplateSync({
       // The image version this build normalized; see needsPaletteRebuild.
       if (created) created.remotePaletteRebuiltFor = normalizeUpdatedAt(payload.imageUpdatedAt);
       if (createdStore) createdStore.remotePaletteRebuiltFor = normalizeUpdatedAt(payload.imageUpdatedAt);
-      if (created && existingPalette) {
+      if (!updated && created && existingPalette) {
         Object.entries(existingPalette).forEach(([rgb, metaValue]) => {
           if (created.colorPalette?.[rgb]) {
             created.colorPalette[rgb].enabled = !!metaValue?.enabled;
@@ -1367,9 +1428,8 @@ export function createTemplateSync({
         }
       }
 
-      const templatesToReplace = replaceExistingMatches ? matchingTemplates : matchingRemoteTemplates;
       for (const template of templatesToReplace) {
-        if (template?.storageKey) {
+        if (template?.storageKey && template !== created) {
           await templateManager.deleteTemplate(template.storageKey, {
             deferPersist: true,
             deferListRebuild: true,
@@ -1380,7 +1440,8 @@ export function createTemplateSync({
       if (refreshUi) {
         await templateManager.storeTemplates();
         safeCall(syncToggleList);
-        templateManager.createOverlayOnMapVisibleOnly(created?.sortID ?? null);
+        // An in-place update cancels a render in flight, which may have been drawing others too.
+        templateManager.createOverlayOnMapVisibleOnly(updated ? null : (created?.sortID ?? null));
         safeCall(buildTemplateFilterListOverride ?? buildTemplateFilterList);
         safeCall(buildColorFilterListOverride ?? autoSyncBuildColorFilterList);
         resetTemplateUpdateBadge();
@@ -1683,6 +1744,7 @@ export function createTemplateSync({
     syncToggleList,
     buildTemplateFilterList: buildTemplateFilterListOverride,
     buildColorFilterList: buildColorFilterListOverride,
+    knownManualEntries = null,
   } = {}) => {
     const statusHandler = typeof onStatus === 'function' ? onStatus : autoSyncOnStatus;
     try {
@@ -1737,11 +1799,9 @@ export function createTemplateSync({
         }
         // Templates added by name may not appear in any listing, so refresh them from their meta.
         // Their metas are independent reads, so fetch them together.
-        const manualEntries = (await Promise.all(
-          collectUnlistedManualTemplates(listedKeys).map(async (manual) => ({
-            manual,
-            entryMeta: await fetchManualTemplateEntry(manual),
-          }))
+        const manualEntries = (await fetchManualTemplateEntries(
+          collectUnlistedManualTemplates(listedKeys),
+          { known: knownManualEntries }
         )).filter(({ entryMeta }) => !!entryMeta && entryMeta['deleted'] !== true);
         cancelPrefetches.push(prefetchTemplatePayloads(manualEntries.map(({ manual, entryMeta }) => ({
           templateName: manual.templateName,

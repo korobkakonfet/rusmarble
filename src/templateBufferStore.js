@@ -21,6 +21,8 @@
  * @since 0.87.80
  */
 
+import { templateWorkerManager } from './templateWorkerManager.js';
+
 const DB_NAME = 'RusMarbleTemplates';
 const DB_VERSION = 1;
 const STORE_NAME = 'templateBuffers';
@@ -138,6 +140,58 @@ function runTransaction(mode, work) {
   }));
 }
 
+// Compact chunks are mostly runs of the same few byte values, so deflate takes them down ~5x.
+// Keyed by the chunk's own array: an update that keeps most of a template's chunks stores those
+// again without compressing them again.
+const deflatedByChunk = new WeakMap();
+const canDeflate = () => typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined';
+const pipeBytes = async (bytes, transform) => (
+  new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(transform)).arrayBuffer())
+);
+
+// Chrome runs CompressionStream on the calling thread, where a large template froze the page for
+// ~0.35 s per save, so a worker does it. A job can be lost with a crashed worker; a save must not
+// wait for it, hence the limit.
+const WORKER_DEFLATE_TIMEOUT_MS = 5000;
+async function deflateInWorker(bytes) {
+  let timer = null;
+  try {
+    const result = await Promise.race([
+      templateWorkerManager.runTask('deflateBytes', { bytes }),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), WORKER_DEFLATE_TIMEOUT_MS); }),
+    ]);
+    return result?.deflated instanceof Uint8Array && result.deflated.length ? result.deflated : null;
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function deflateChunk(bytes) {
+  const known = deflatedByChunk.get(bytes);
+  if (known) return known;
+  const deflated = await deflateInWorker(bytes) ?? await pipeBytes(bytes, new CompressionStream('deflate-raw'));
+  deflatedByChunk.set(bytes, deflated);
+  return deflated;
+}
+
+async function inflateChunk(deflated) {
+  const bytes = await pipeBytes(deflated, new DecompressionStream('deflate-raw'));
+  deflatedByChunk.set(bytes, deflated);
+  return bytes;
+}
+
+// Compressing takes time between the call and the write, so a slower earlier write (or one racing
+// a delete) must not land on top of a later one.
+const latestWriteByKey = new Map();
+let nextWriteId = 1;
+const claimWrite = (storageKey) => {
+  const id = nextWriteId++;
+  latestWriteByKey.set(storageKey, id);
+  return id;
+};
+
 /** Wraps an IDBRequest so runTransaction can hand back its result after the commit. */
 const requestResult = (request) => ({ getResult: () => request.result });
 
@@ -147,32 +201,59 @@ const requestResult = (request) => ({ getResult: () => request.result });
 export async function readTemplateBuffers(storageKey) {
   const record = await runTransaction('readonly', (store) => requestResult(store.get(storageKey)));
   if (!record || typeof record !== 'object') return null;
+  const samples = (record.samples && typeof record.samples === 'object') ? { ...record.samples } : {};
+  const deflated = Object.entries((record.deflatedSamples && typeof record.deflatedSamples === 'object') ? record.deflatedSamples : {});
+  await Promise.all(deflated.map(async ([tileKey, bytes]) => {
+    samples[tileKey] = await inflateChunk(bytes);
+  }));
   return {
     tiles: (record.tiles && typeof record.tiles === 'object') ? record.tiles : {},
-    samples: (record.samples && typeof record.samples === 'object') ? record.samples : {},
+    samples,
   };
 }
 
 /** Writes one template's buffers, replacing whatever was there.
- * `tiles`/`samples` are plain objects of tileKey -> Uint8Array; they are stored as-is, so no
- * base64 or JSON encoding happens anywhere on this path.
+ * `tiles`/`samples` are plain objects of tileKey -> Uint8Array; no base64 or JSON encoding happens
+ * anywhere on this path. Samples are deflated, unless `compress` is false (a page being closed has
+ * no time for it).
  */
-export async function writeTemplateBuffers(storageKey, { tiles = {}, samples = {} } = {}) {
+export async function writeTemplateBuffers(storageKey, { tiles = {}, samples = {} } = {}, { compress = true } = {}) {
+  const writeId = claimWrite(storageKey);
+  const plainSamples = {};
+  const deflatedSamples = {};
+  const pending = [];
+  for (const [tileKey, value] of Object.entries(samples)) {
+    const known = value instanceof Uint8Array ? deflatedByChunk.get(value) : null;
+    if (known) deflatedSamples[tileKey] = known;
+    else if (compress && canDeflate() && value instanceof Uint8Array) pending.push([tileKey, value]);
+    else plainSamples[tileKey] = value;
+  }
+  if (pending.length) {
+    await Promise.all(pending.map(async ([tileKey, value]) => {
+      try {
+        deflatedSamples[tileKey] = await deflateChunk(value);
+      } catch (_) {
+        plainSamples[tileKey] = value;
+      }
+    }));
+    if (latestWriteByKey.get(storageKey) !== writeId) return 0;
+  }
   let bytes = 0;
-  for (const source of [tiles, samples]) {
+  for (const source of [tiles, plainSamples, deflatedSamples]) {
     for (const value of Object.values(source)) {
       if (value instanceof Uint8Array) bytes += value.length;
       else if (typeof value === 'string') bytes += value.length;
     }
   }
   await runTransaction('readwrite', (store) => {
-    store.put({ storageKey, tiles, samples, bytes, updatedAt: Date.now() });
+    store.put({ storageKey, tiles, samples: plainSamples, deflatedSamples, bytes, updatedAt: Date.now() });
   });
   return bytes;
 }
 
 /** Removes one template's buffers. */
 export async function deleteTemplateBuffers(storageKey) {
+  claimWrite(storageKey);
   await runTransaction('readwrite', (store) => { store.delete(storageKey); });
 }
 
@@ -190,7 +271,7 @@ export async function reportTemplateBufferBytes() {
     let bytes = Number(record?.bytes);
     if (!Number.isFinite(bytes)) {
       bytes = 0;
-      for (const source of [record?.tiles, record?.samples]) {
+      for (const source of [record?.tiles, record?.samples, record?.deflatedSamples]) {
         for (const value of Object.values(source || {})) {
           if (value instanceof Uint8Array) bytes += value.length;
           else if (typeof value === 'string') bytes += value.length;

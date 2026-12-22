@@ -2,8 +2,9 @@ import {
   buildChunkSampleDataFromSource,
   collectTemplateProgressFromSamples,
   decodeChunkSampleBuffer,
-  encodeChunkSampleBytes,
+  encodeCompactChunkSampleBytes,
   extractSubSampleData,
+  isCompactChunk,
   finalizePaletteStatsAccumulator,
   renderSampleDataToImage,
   findNearestUnpaintedSamplePixel,
@@ -17,7 +18,7 @@ import {
   isFilterBitmapPixelsWasmAvailable,
 } from './templateFilterWasm.js';
 import { convertImageDataToWplacePalette, templatePalettePackedSet } from './templatePaletteConversion.js';
-import { uint8ToBase64, compressTemplateBufferPayload } from './utils.js';
+import { uint8ToBase64, compressTemplateBufferPayload, createBitmapPreservingPixels } from './utils.js';
 import { WorkerSampleCache } from './templateSampleResidency.js';
 
 // Decoded chunk samples kept between tile scans; see templateSampleResidency.js.
@@ -501,7 +502,7 @@ const handlers = {
         chunk.drawSizeY,
         paletteStatsAccumulator,
       );
-      const sampleBytes = encodeChunkSampleBytes(sampleData);
+      const sampleBytes = encodeCompactChunkSampleBytes(sampleData, chunk.sourceHash);
       const resultEntry = {
         tileKey: chunk.tileKey,
         sampleBytes,
@@ -671,6 +672,34 @@ const handlers = {
     return { pixelData };
   },
 
+  async deflateBytes({ bytes }) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    return { deflated: new Uint8Array(await new Response(stream).arrayBuffer()) };
+  },
+  /** Re-encodes one stored chunk (samples in the older layout, or the PNG server templates used to
+   * be kept as) in the compact format. Returns no bytes unless they decode to exactly the samples
+   * the old data gives.
+   */
+  async compactStoredChunk({ sampleBytes, pngBytes, shreadSize }) {
+    let samples = sampleBytes ? decodeChunkSampleBuffer(sampleBytes) : null;
+    if (!samples && pngBytes) {
+      const bitmap = await createBitmapPreservingPixels(new Blob([pngBytes], { type: 'image/png' }));
+      samples = handlers.extractChunkSamples({ bitmap, shreadSize }).sampleData;
+    }
+    if (!samples) return { bytes: null };
+    const bytes = encodeCompactChunkSampleBytes(samples);
+    const decoded = decodeChunkSampleBuffer(bytes);
+    const same = !!decoded && decoded.width === samples.width && decoded.height === samples.height
+      && decoded.count === samples.count
+      && ['x', 'y', 'r', 'g', 'b', 'a', 'flags'].every((field) => {
+        const before = samples[field];
+        const after = decoded[field];
+        for (let i = 0; i < samples.count; i++) if (before[i] !== after[i]) return false;
+        return true;
+      });
+    if (!same) return { bytes: null };
+    return { bytes, compact: isCompactChunk(bytes) };
+  },
   extractChunkSamples(payload) {
     const shreadSize = Math.max(1, payload.shreadSize | 0);
     let imageWidth, imageHeight, pixelData;

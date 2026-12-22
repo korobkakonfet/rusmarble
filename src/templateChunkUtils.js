@@ -632,6 +632,261 @@ export const encodeChunkSampleData = (sampleData) => {
   return uint8ToBase64(encodeChunkSampleBytes(sampleData));
 };
 
+// Compact format v2: header bytes[1] has 0xC0 set. What a template keeps and stores; the v1 layout
+// above stays for one-off transfers of decoded samples, where a plain copy is cheaper.
+//
+//   0  8-byte header, same fields as v1
+//   8  layout: 0 = dense (one byte per position, row-major), 1 = sparse (x, y, colour per sample)
+//   9  number of colour entries, 1..255
+//  10  1 when an alpha plane follows the body (some sample is not fully opaque)
+//  12  source hash, two Uint32 (0,0 = unknown); see templateSourceHash.js
+//  20  colour entries, 8 bytes each: r, g, b, flags, Uint32 count of samples with alpha >= 64
+//  ..  dense: width*height entry numbers, 0 = no sample, n = entry n-1
+//      sparse: x[count*2] | y[count*2] | entry index[count]
+//  ..  alpha[count] when flagged
+//
+// The entries carry their own colours, so stored data does not depend on the site palette's order,
+// and their counts give a chunk's palette stats without decoding a single pixel.
+const COMPACT_MARKER = 0xC0;
+const COMPACT_ENTRIES_OFFSET = 20;
+const COMPACT_ENTRY_BYTES = 8;
+const COMPACT_MAX_ENTRIES = 255;
+const isCompactChunkBytes = (bytes) => (
+  bytes instanceof Uint8Array
+  && bytes.length >= COMPACT_ENTRIES_OFFSET
+  && (bytes[1] & COMPACT_MARKER) === COMPACT_MARKER
+);
+const readUint32 = (bytes, offset) => (
+  (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0
+);
+const writeUint32 = (bytes, offset, value) => {
+  bytes[offset] = value & 255;
+  bytes[offset + 1] = (value >>> 8) & 255;
+  bytes[offset + 2] = (value >>> 16) & 255;
+  bytes[offset + 3] = (value >>> 24) & 255;
+};
+
+/** Encodes chunk samples in the compact format, or in v1 when they hold more colours than it can
+ * number (only possible with hundreds of distinct near-invisible colours).
+ * @param {object} sampleData
+ * @param {number[]|null} sourceHash - Two Uint32 identifying the image pixels it was built from.
+ * @returns {Uint8Array}
+ */
+export const encodeCompactChunkSampleBytes = (sampleData, sourceHash = null) => {
+  const width = Math.max(0, Math.trunc(Number(sampleData?.width) || 0));
+  const height = Math.max(0, Math.trunc(Number(sampleData?.height) || 0));
+  const count = Math.max(0, Math.trunc(Number(sampleData?.count) || 0));
+  if (width > 0x0FFF || height > 0xFFFF) return encodeChunkSampleBytes(sampleData);
+
+  const entryByColor = new Map();
+  const entryColors = [];
+  const entryCounts = [];
+  const entryIndex = new Uint8Array(count);
+  let opaque = true;
+  // The dense body gives samples back in row-major order, so it may only hold samples that are in
+  // that order already, one per position.
+  let rowMajor = true;
+  let lastPosition = -1;
+  let lastColor = -1;
+  let lastEntry = 0;
+  for (let i = 0; i < count; i++) {
+    const color = sampleData.flags[i] * 0x1000000
+      + ((sampleData.r[i] << 16) | (sampleData.g[i] << 8) | sampleData.b[i]);
+    if (color !== lastColor) {
+      let entry = entryByColor.get(color);
+      if (entry === undefined) {
+        entry = entryColors.length;
+        if (entry >= COMPACT_MAX_ENTRIES) return encodeChunkSampleBytes(sampleData);
+        entryByColor.set(color, entry);
+        entryColors.push(color);
+        entryCounts.push(0);
+      }
+      lastColor = color;
+      lastEntry = entry;
+    }
+    entryIndex[i] = lastEntry;
+    const alpha = sampleData.a[i];
+    if (alpha !== 255) opaque = false;
+    if (alpha >= 64) entryCounts[lastEntry]++;
+    const position = sampleData.y[i] * width + sampleData.x[i];
+    if (position <= lastPosition || sampleData.x[i] >= width || sampleData.y[i] >= height) rowMajor = false;
+    lastPosition = position;
+  }
+
+  const dense = rowMajor && width * height <= count * 5;
+  const bodyOffset = COMPACT_ENTRIES_OFFSET + entryColors.length * COMPACT_ENTRY_BYTES;
+  const bodyBytes = dense ? width * height : count * 5;
+  const bytes = new Uint8Array(bodyOffset + bodyBytes + (opaque ? 0 : count));
+  bytes[0] = width & 255;
+  bytes[1] = COMPACT_MARKER | (width >> 8);
+  bytes[2] = height & 255;
+  bytes[3] = (height >> 8) & 255;
+  writeUint32(bytes, 4, count);
+  bytes[8] = dense ? 0 : 1;
+  bytes[9] = entryColors.length;
+  bytes[10] = opaque ? 0 : 1;
+  writeUint32(bytes, 12, Number(sourceHash?.[0]) >>> 0);
+  writeUint32(bytes, 16, Number(sourceHash?.[1]) >>> 0);
+  for (let entry = 0; entry < entryColors.length; entry++) {
+    const offset = COMPACT_ENTRIES_OFFSET + entry * COMPACT_ENTRY_BYTES;
+    const color = entryColors[entry];
+    bytes[offset] = (color >> 16) & 255;
+    bytes[offset + 1] = (color >> 8) & 255;
+    bytes[offset + 2] = color & 255;
+    bytes[offset + 3] = Math.floor(color / 0x1000000);
+    writeUint32(bytes, offset + 4, entryCounts[entry]);
+  }
+  if (dense) {
+    for (let i = 0; i < count; i++) {
+      bytes[bodyOffset + sampleData.y[i] * width + sampleData.x[i]] = entryIndex[i] + 1;
+    }
+  } else if (count > 0) {
+    // bodyOffset is a multiple of 4, so both Uint16 views are aligned.
+    new Uint16Array(bytes.buffer, bodyOffset, count).set(sampleData.x.subarray(0, count));
+    new Uint16Array(bytes.buffer, bodyOffset + count * 2, count).set(sampleData.y.subarray(0, count));
+    bytes.set(entryIndex, bodyOffset + count * 4);
+  }
+  if (!opaque) bytes.set(sampleData.a.subarray(0, count), bodyOffset + bodyBytes);
+  return bytes;
+};
+
+const decodeCompactChunkBytes = (bytes) => {
+  const width = bytes[0] | ((bytes[1] & 0x0F) << 8);
+  const height = bytes[2] | (bytes[3] << 8);
+  const count = readUint32(bytes, 4);
+  const dense = bytes[8] === 0;
+  const entryCount = bytes[9];
+  const hasAlpha = bytes[10] === 1;
+  const bodyOffset = COMPACT_ENTRIES_OFFSET + entryCount * COMPACT_ENTRY_BYTES;
+  const bodyBytes = dense ? width * height : count * 5;
+  if (bytes.length < bodyOffset + bodyBytes + (hasAlpha ? count : 0)) return null;
+  const sampleData = createChunkSampleData(width, height, count, true);
+  const { x: outX, y: outY, r: outR, g: outG, b: outB, a: outA, flags: outFlags } = sampleData;
+
+  // Same repair v1 does per sample (snap to the palette, re-flag erase pixels), once per colour.
+  const entryR = new Uint8Array(entryCount);
+  const entryG = new Uint8Array(entryCount);
+  const entryB = new Uint8Array(entryCount);
+  const entryFlags = new Uint8Array(entryCount);
+  for (let entry = 0; entry < entryCount; entry++) {
+    const offset = COMPACT_ENTRIES_OFFSET + entry * COMPACT_ENTRY_BYTES;
+    const r = bytes[offset], g = bytes[offset + 1], b = bytes[offset + 2];
+    let packed = (r << 16) | (g << 8) | b;
+    let flags = bytes[offset + 3];
+    if (readUint32(bytes, offset + 4) > 0) {
+      if ((flags & TEMPLATE_CHUNK_SAMPLE_FLAG_DEFACE) !== 0 || isDefaceRgb(r, g, b)) {
+        flags |= TEMPLATE_CHUNK_SAMPLE_FLAG_DEFACE;
+      } else if (!isPaintablePacked(packed)) {
+        packed = getNearestPaintablePacked(r, g, b);
+      }
+    }
+    entryR[entry] = (packed >> 16) & 255;
+    entryG[entry] = (packed >> 8) & 255;
+    entryB[entry] = packed & 255;
+    entryFlags[entry] = flags;
+  }
+
+  if (dense) {
+    let write = 0;
+    let read = bodyOffset;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const value = bytes[read++];
+        if (value === 0) continue;
+        if (value > entryCount || write >= count) return null;
+        const entry = value - 1;
+        outX[write] = x;
+        outY[write] = y;
+        outR[write] = entryR[entry];
+        outG[write] = entryG[entry];
+        outB[write] = entryB[entry];
+        outFlags[write] = entryFlags[entry];
+        write++;
+      }
+    }
+    if (write !== count) return null;
+  } else if (count > 0) {
+    const indexOffset = bodyOffset + count * 4;
+    // Byte-wise: a view handed to us may start at an odd offset of its buffer.
+    for (let i = 0; i < count; i++) {
+      const entry = bytes[indexOffset + i];
+      if (entry >= entryCount) return null;
+      outX[i] = bytes[bodyOffset + i * 2] | (bytes[bodyOffset + i * 2 + 1] << 8);
+      const yOffset = bodyOffset + count * 2 + i * 2;
+      outY[i] = bytes[yOffset] | (bytes[yOffset + 1] << 8);
+      outR[i] = entryR[entry];
+      outG[i] = entryG[entry];
+      outB[i] = entryB[entry];
+      outFlags[i] = entryFlags[entry];
+    }
+  }
+  if (hasAlpha) outA.set(bytes.subarray(bodyOffset + bodyBytes, bodyOffset + bodyBytes + count));
+  else outA.fill(255);
+  return sampleData;
+};
+
+/** Byte equality, four bytes at a time: stored PNG tiles run to megabytes each. */
+export const areBytesEqual = (left, right) => {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  const { length } = left;
+  let index = 0;
+  if (left.byteOffset % 4 === 0 && right.byteOffset % 4 === 0) {
+    const wordCount = length >> 2;
+    const leftWords = new Uint32Array(left.buffer, left.byteOffset, wordCount);
+    const rightWords = new Uint32Array(right.buffer, right.byteOffset, wordCount);
+    for (let word = 0; word < wordCount; word++) if (leftWords[word] !== rightWords[word]) return false;
+    index = wordCount * 4;
+  }
+  for (; index < length; index++) if (left[index] !== right[index]) return false;
+  return true;
+};
+
+/** True for chunk bytes already in the compact format. */
+export const isCompactChunk = (bytes) => isCompactChunkBytes(bytes);
+
+/** The source hash a compact chunk was built from, or null when it has none.
+ * @param {Uint8Array} bytes
+ * @returns {number[]|null}
+ */
+export const readChunkSourceHash = (bytes) => {
+  if (!isCompactChunkBytes(bytes)) return null;
+  const hash = [readUint32(bytes, 12), readUint32(bytes, 16)];
+  return hash[0] === 0 && hash[1] === 0 ? null : hash;
+};
+
+/** Palette stats of one stored chunk, in the shape mergePaletteStatsAccumulator takes. Read from
+ * the colour entries of a compact chunk; a v1 chunk has to be decoded and counted.
+ * @param {Uint8Array} bytes
+ */
+export const readChunkPaletteStats = (bytes) => {
+  const stats = { required: 0, deface: 0, hasOther: false, paletteMap: new Map() };
+  const add = (r, g, b, flags, count) => {
+    if (count <= 0) return;
+    if ((flags & TEMPLATE_CHUNK_SAMPLE_FLAG_DEFACE) !== 0 || isDefaceRgb(r, g, b)) {
+      stats.deface += count;
+      return;
+    }
+    const key = getPaletteKeyForRgb(r, g, b);
+    if (key === TEMPLATE_OTHER_COLOR_KEY) stats.hasOther = true;
+    stats.required += count;
+    stats.paletteMap.set(key, (stats.paletteMap.get(key) || 0) + count);
+  };
+  if (isCompactChunkBytes(bytes)) {
+    for (let entry = 0; entry < bytes[9]; entry++) {
+      const offset = COMPACT_ENTRIES_OFFSET + entry * COMPACT_ENTRY_BYTES;
+      add(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3], readUint32(bytes, offset + 4));
+    }
+    return stats;
+  }
+  const sampleData = decodeChunkSampleBuffer(bytes);
+  for (let i = 0; i < (sampleData?.count ?? 0); i++) {
+    if (sampleData.a[i] < 64) continue;
+    add(sampleData.r[i], sampleData.g[i], sampleData.b[i], sampleData.flags[i], 1);
+  }
+  return stats;
+};
+
 // Read only width/height from the 8-byte header without allocating TypedArrays.
 export const readChunkSampleHeader = (bufferValue) => {
   const bytes = bufferValue instanceof Uint8Array ? bufferValue : null;
@@ -647,6 +902,9 @@ export const decodeChunkSampleBuffer = (bufferValue) => {
   const bytes = typeof bufferValue === 'string' ? base64ToUint8(bufferValue) : bufferValue;
   if (!(bytes instanceof Uint8Array) || bytes.length < TEMPLATE_CHUNK_SAMPLE_HEADER_BYTES) {
     return null;
+  }
+  if ((bytes[1] & COMPACT_MARKER) === COMPACT_MARKER) {
+    return isCompactChunkBytes(bytes) ? decodeCompactChunkBytes(bytes) : null;
   }
   const isColumnar = (bytes[1] & 0x80) !== 0;
   const width = isColumnar ? (bytes[0] | ((bytes[1] & 0x0F) << 8)) : (bytes[0] | (bytes[1] << 8));

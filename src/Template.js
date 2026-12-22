@@ -1,10 +1,13 @@
-import { base64ToUint8, cleanUpCanvas, testCanvasSize, createBitmapPreservingPixels } from "./utils.js";
+import { base64ToUint8, cleanUpCanvas, testCanvasSize, createBitmapPreservingPixels, sleep } from "./utils.js";
 import {
   buildMaskRowSpans,
   cloneMaskRowSpans,
   createChunkSampleData,
   decodeChunkSampleBuffer,
-  encodeChunkSampleBytes,
+  encodeCompactChunkSampleBytes,
+  readChunkSampleHeader,
+  readChunkSourceHash,
+  readChunkPaletteStats,
   getMaskRowSpansTransferList,
   inspectSourceImagePalette,
   createPaletteStatsAccumulator,
@@ -26,11 +29,13 @@ import {
 export { templatePaletteConversionDefaults, normalizeTemplatePaletteConversionOptions, convertImageDataToWplacePalette };
 import { templateWorkerManager } from './templateWorkerManager.js';
 import { profiler } from './profiler.js';
+import { createSourceHashSeed, hashSourceRect } from './templateSourceHash.js';
 
 const packRgb = (r, g, b) => ((r << 16) | (g << 8) | b) >>> 0;
 const TEMPLATE_DEFACE_PACKED = packRgb(TEMPLATE_DEFACE_RGB[0], TEMPLATE_DEFACE_RGB[1], TEMPLATE_DEFACE_RGB[2]);
 
 const TEMPLATE_CHUNK_BATCH_SIZE = 8;
+const SOURCE_HASH_SLICE_MS = 30; // hashing a huge image must not freeze the page
 
 const renderPixelsToCanvas = (pixels, width, height) => {
   let canvas = new OffscreenCanvas(width, height);
@@ -119,6 +124,7 @@ export default class Template {
     this.colorPalette = {}; // key: "r,g,b" -> { count: number, enabled: boolean }
     this.tilePrefixes = new Set(); // Set of "xxxx,yyyy" tiles this template touches
     this.storageKey = null; // Key used inside templatesJSON to persist settings
+    this.chunkRevision = 0; // Bumped whenever the chunks are replaced in place
     this.storageTimeString = Date.now().toString(); // Use to identify if the template is replaced but still with the same storageKey
 
     // Build allowed color set from site palette (exclude special Transparent entry by name)
@@ -317,7 +323,7 @@ export default class Template {
         continue;
       }
       if (this.chunkedSamples && this.chunkedSamples[tileKey]) {
-        result[tileKey] = encodeChunkSampleBytes(this.chunkedSamples[tileKey]);
+        result[tileKey] = encodeCompactChunkSampleBytes(this.chunkedSamples[tileKey]);
       }
     }
     return result;
@@ -463,6 +469,7 @@ export default class Template {
     if (this._pendingExtractions.has(tileKey)) {
       return this._pendingExtractions.get(tileKey);
     }
+    const chunkRevision = this.chunkRevision;
     const extractPromise = (async () => {
       const memorySaving = options?.memorySaving === true;
       profiler.record('samples:extractMiss', 0);
@@ -485,6 +492,8 @@ export default class Template {
         sampleData = this.extractChunkSamplesFromBitmap(bitmap);
         if (memorySaving) bitmap.close?.();
       }
+      // The chunks were replaced while this one was being read: it is the old image's.
+      if (chunkRevision !== this.chunkRevision) return this.decodeStoredChunkSamples(tileKey);
       if (sampleData) {
         this.chunkedSamples[tileKey] = sampleData;
         // Remote templates are created with persistChunkSamples=false (they persist PNG tiles
@@ -500,7 +509,7 @@ export default class Template {
         // identical and the write-back would be skipped as "unchanged".
         try {
           if (!this.chunkedSamplesBuffer) this.chunkedSamplesBuffer = {};
-          this.chunkedSamplesBuffer[tileKey] = encodeChunkSampleBytes(sampleData);
+          this.chunkedSamplesBuffer[tileKey] = encodeCompactChunkSampleBytes(sampleData);
         } catch (_) { /* fall back to the encode-on-persist path in getPersistableChunkSampleBuffers */ }
         try { chunkSampleCacheListener?.(this); } catch (_) {}
       }
@@ -510,11 +519,15 @@ export default class Template {
     try {
       return await extractPromise;
     } finally {
-      this._pendingExtractions.delete(tileKey);
+      if (this._pendingExtractions.get(tileKey) === extractPromise) this._pendingExtractions.delete(tileKey);
     }
   }
 
   /** Creates chunks of the template for each tile.
+   *
+   * With `trackSource` every stored chunk carries the hash of the image pixels it was cut from,
+   * and `reuseChunk(tileKey)` may hand in the chunk stored so far: one cut from the same pixels is
+   * kept as it is, so only the changed tiles are converted and built.
    * 
    * @returns {Object} Collection of template bitmaps & buffers organized by tile coordinates
    * @since 0.65.4
@@ -530,6 +543,14 @@ export default class Template {
     const persistChunkSamples = options?.persistChunkSamples !== false;
     const keepChunkSamplesInMemory = options?.keepChunkSamplesInMemory !== false;
     const lazyPersistChunkSamples = options?.lazyPersistChunkSamples === true;
+    // Per-tile reuse needs each pixel's result to depend on that pixel alone, which rules out
+    // dithering, and it works on stored samples only.
+    const trackSource = options?.trackSource === true
+      && persistChunkSamples && !lazyPersistChunkSamples
+      && !persistBitmapTiles && !keepBitmapTilesInMemory
+      && this.paletteConversionOptions.ditherMode === 'none'
+      && this.paletteConversionOptions.antiDitherStrength <= 0;
+    const reuseChunk = trackSource && typeof options?.reuseChunk === 'function' ? options.reuseChunk : null;
     // Creation was the one hot path with no timings at all, so "why is this template slow"
     // could not be answered from a profile. The phases below are the ones that actually scale
     // with image size.
@@ -537,7 +558,8 @@ export default class Template {
     let bitmap = this.file instanceof ImageBitmap
       ? this.file
       : await profiler.measureAsync('create:decodeBitmap', () => createBitmapPreservingPixels(this.file)); // Create efficient bitmap from uploaded file
-    if (this.forcePaletteConversion) {
+    // A tracked source is converted further down, once it is known which tiles changed.
+    if (this.forcePaletteConversion && !trackSource) {
       bitmap = await profiler.measureAsync('create:paletteConvert', () => this.convertBitmapToWplacePalette(bitmap));
     }
     const imageWidth = bitmap.width;
@@ -566,6 +588,9 @@ export default class Template {
     let sourceCanvas = null;
     let sourceContext = null;
     let sourceData = null;
+    // The part of the image sourceData holds, and so what chunk source offsets are relative to.
+    let sourceWidth = imageWidth;
+    let sourceHeight = imageHeight;
     let paletteStatsAccumulator = null;
     let precomputedPaletteStats = null;
     const needsChunkSamples = keepChunkSamplesInMemory || persistChunkSamples;
@@ -582,7 +607,7 @@ export default class Template {
         'create:readSource',
         () => sourceContext.getImageData(0, 0, imageWidth, imageHeight),
       );
-      if (this.sampleNormalizeToPalette) {
+      if (this.sampleNormalizeToPalette && !trackSource) {
         await this.normalizeSourceImageDataForSamples(sourceImageData);
       }
       sourceData = sourceImageData.data;
@@ -685,7 +710,83 @@ export default class Template {
     // contributes nothing to the palette stats, and renders a fully transparent bitmap. The
     // test below uses the same `alpha > 0` predicate, so a chunk is dropped only when the
     // builder would have produced nothing from it.
-    if (sourceData) {
+    let buildDescriptors = chunkDescriptors;
+    const reusedChunkBuffers = {};
+    if (trackSource && sourceData) {
+      const pixels = new Uint32Array(sourceData.buffer, sourceData.byteOffset, sourceData.byteLength >>> 2);
+      const seed = createSourceHashSeed(this.paletteConversionOptions);
+      let sliceStart = performance.now();
+      let hashMs = 0;
+      const covered = [];
+      for (const chunk of chunkDescriptors) {
+        const { hash, hasContent } = hashSourceRect(
+          pixels, imageWidth, chunk.sourceX, chunk.sourceY, chunk.drawSizeX, chunk.drawSizeY, seed,
+        );
+        chunk.sourceHash = hash;
+        // Same rule as the filter below: tiles the template does not cover are left out.
+        if (hasContent) covered.push(chunk);
+        const elapsed = performance.now() - sliceStart;
+        if (elapsed >= SOURCE_HASH_SLICE_MS) {
+          hashMs += elapsed;
+          await sleep(0);
+          sliceStart = performance.now();
+        }
+      }
+      profiler.record('create:hashSource', hashMs + performance.now() - sliceStart);
+      const kept = covered.length ? covered : chunkDescriptors.slice(0, 1);
+      profiler.record('create:emptyTilesSkipped', chunkDescriptors.length - kept.length);
+      chunkDescriptors.length = 0;
+      for (const chunk of kept) chunkDescriptors.push(chunk);
+
+      buildDescriptors = chunkDescriptors.filter((chunk) => {
+        const stored = reuseChunk?.(chunk.tileKey);
+        const storedHash = readChunkSourceHash(stored);
+        if (!storedHash || storedHash[0] !== chunk.sourceHash[0] || storedHash[1] !== chunk.sourceHash[1]) return true;
+        const header = readChunkSampleHeader(stored);
+        if (header?.width !== chunk.drawSizeX || header?.height !== chunk.drawSizeY) return true;
+        reusedChunkBuffers[chunk.tileKey] = stored;
+        return false;
+      });
+      profiler.record('create:tilesReused', chunkDescriptors.length - buildDescriptors.length);
+
+      if (buildDescriptors.length) {
+        // Everything from here on only needs the rectangle around the changed tiles.
+        let left = imageWidth, top = imageHeight, right = 0, bottom = 0;
+        for (const chunk of buildDescriptors) {
+          left = Math.min(left, chunk.sourceX);
+          top = Math.min(top, chunk.sourceY);
+          right = Math.max(right, chunk.sourceX + chunk.drawSizeX);
+          bottom = Math.max(bottom, chunk.sourceY + chunk.drawSizeY);
+        }
+        if (right - left < imageWidth || bottom - top < imageHeight) {
+          const cropped = new Uint8ClampedArray((right - left) * (bottom - top) * 4);
+          for (let y = top; y < bottom; y++) {
+            const start = (y * imageWidth + left) * 4;
+            cropped.set(sourceData.subarray(start, start + (right - left) * 4), (y - top) * (right - left) * 4);
+          }
+          sourceData = cropped;
+          sourceWidth = right - left;
+          sourceHeight = bottom - top;
+          for (const chunk of buildDescriptors) {
+            chunk.sourceX -= left;
+            chunk.sourceY -= top;
+          }
+        }
+        if (this.forcePaletteConversion || this.sampleNormalizeToPalette) {
+          const pixelData = sourceData.slice();
+          const converted = await profiler.measureAsync('create:paletteConvert', () => (
+            templateWorkerManager.runTask('convertImageData', {
+              pixelData,
+              width: sourceWidth,
+              height: sourceHeight,
+              // The JS path is the faster one; see normalizeSourceImageDataForSamples.
+              options: { ...this.paletteConversionOptions, useWasm: false },
+            }, { transferList: [pixelData.buffer] }).catch(() => null)
+          ));
+          if (converted?.pixelData instanceof Uint8ClampedArray) sourceData = converted.pixelData;
+        }
+      }
+    } else if (sourceData) {
       const rowStride = imageWidth * 4;
       const hasContent = (chunk) => {
         const endY = chunk.sourceY + chunk.drawSizeY;
@@ -719,8 +820,8 @@ export default class Template {
     let workerChunkBuildFailed = false;
     if (useWorkerChunkBuild) {
       const batches = [];
-      for (let index = 0; index < chunkDescriptors.length; index += TEMPLATE_CHUNK_BATCH_SIZE) {
-        batches.push(chunkDescriptors.slice(index, index + TEMPLATE_CHUNK_BATCH_SIZE));
+      for (let index = 0; index < buildDescriptors.length; index += TEMPLATE_CHUNK_BATCH_SIZE) {
+        batches.push(buildDescriptors.slice(index, index + TEMPLATE_CHUNK_BATCH_SIZE));
       }
 
       const dispatchBatch = (batchChunks) => {
@@ -737,9 +838,9 @@ export default class Template {
         // re-copied at FULL image width once per batch, so the cost grew with
         // ceil(tilesPerRow / 8) instead of staying at one image. Bounding X as well keeps the
         // total at roughly one image whatever the aspect ratio.
-        let bandStartY = imageHeight;
+        let bandStartY = sourceHeight;
         let bandEndY = 0;
-        let bandStartX = imageWidth;
+        let bandStartX = sourceWidth;
         let bandEndX = 0;
         for (const chunk of batchChunks) {
           if (chunk.sourceY < bandStartY) bandStartY = chunk.sourceY;
@@ -749,15 +850,15 @@ export default class Template {
           const chunkEndX = chunk.sourceX + chunk.drawSizeX;
           if (chunkEndX > bandEndX) bandEndX = chunkEndX;
         }
-        bandStartY = Math.max(0, Math.min(bandStartY, imageHeight));
-        bandEndY = Math.max(bandStartY, Math.min(bandEndY, imageHeight));
-        bandStartX = Math.max(0, Math.min(bandStartX, imageWidth));
-        bandEndX = Math.max(bandStartX, Math.min(bandEndX, imageWidth));
-        const rowStride = imageWidth * 4;
+        bandStartY = Math.max(0, Math.min(bandStartY, sourceHeight));
+        bandEndY = Math.max(bandStartY, Math.min(bandEndY, sourceHeight));
+        bandStartX = Math.max(0, Math.min(bandStartX, sourceWidth));
+        bandEndX = Math.max(bandStartX, Math.min(bandEndX, sourceWidth));
+        const rowStride = sourceWidth * 4;
         const bandWidth = bandEndX - bandStartX;
         const bandHeight = bandEndY - bandStartY;
         let workerSourceData;
-        if (bandWidth === imageWidth) {
+        if (bandWidth === sourceWidth) {
           // Full-width band: one contiguous range, so let slice() do it in one memcpy.
           workerSourceData = sourceData.slice(bandStartY * rowStride, bandEndY * rowStride);
         } else {
@@ -788,6 +889,7 @@ export default class Template {
             sourceY: chunk.sourceY - bandStartY,
             drawSizeX: chunk.drawSizeX,
             drawSizeY: chunk.drawSizeY,
+            sourceHash: chunk.sourceHash ?? null,
           })),
           shreadSize,
           maskPoints: templateMaskPoints,
@@ -842,15 +944,12 @@ export default class Template {
         // Each tile's canvas work is independent, so encode them together rather than serially.
         const pendingTileWork = [];
         for (const entry of (workerResult.chunkResults || [])) {
-          const sampleData = decodeChunkSampleBuffer(entry.sampleBytes);
-          if (sampleData) {
-            sampleData.native = true;
-            if (keepChunkSamplesInMemory) {
-              templateChunkSamples[entry.tileKey] = sampleData;
-            }
-            if (persistChunkSamples && !lazyPersistChunkSamples) {
-              templateChunkSampleBuffers[entry.tileKey] = entry.sampleBytes;
-            }
+          if (keepChunkSamplesInMemory) {
+            const sampleData = decodeChunkSampleBuffer(entry.sampleBytes);
+            if (sampleData) templateChunkSamples[entry.tileKey] = sampleData;
+          }
+          if (persistChunkSamples && !lazyPersistChunkSamples) {
+            templateChunkSampleBuffers[entry.tileKey] = entry.sampleBytes;
           }
           if (persistBitmapTiles && entry.pngBytes instanceof Uint8Array) {
             templateTilesBuffers[entry.tileKey] = entry.pngBytes;
@@ -898,12 +997,12 @@ export default class Template {
       paletteStatsAccumulator = createPaletteStatsAccumulator();
     }
     if (!useWorkerChunkBuild || workerChunkBuildFailed) {
-      for (const chunk of chunkDescriptors) {
+      for (const chunk of buildDescriptors) {
         const useSampleBasedChunking = !!(sourceData && needsChunkSamples);
         const sampleData = useSampleBasedChunking
           ? buildChunkSampleDataFromSource(
             sourceData,
-            imageWidth,
+            sourceWidth,
             chunk.sourceX,
             chunk.sourceY,
             chunk.drawSizeX,
@@ -986,12 +1085,21 @@ export default class Template {
             if ((sampleData.flags[i] & TEMPLATE_CHUNK_SAMPLE_FLAG_DEFACE) !== 0) { chunkHoldsDeface = true; break; }
           }
           if (chunkHoldsDeface) {
-            templateChunkSampleBuffers[chunk.tileKey] = encodeChunkSampleBytes(sampleData);
+            templateChunkSampleBuffers[chunk.tileKey] = encodeCompactChunkSampleBytes(sampleData);
           }
         }
         if (persistChunkSamples && sampleData && !lazyPersistChunkSamples) {
-          templateChunkSampleBuffers[chunk.tileKey] = encodeChunkSampleBytes(sampleData);
+          templateChunkSampleBuffers[chunk.tileKey] = encodeCompactChunkSampleBytes(sampleData, chunk.sourceHash);
         }
+      }
+    }
+    if (trackSource && sourceData) {
+      Object.assign(templateChunkSampleBuffers, reusedChunkBuffers);
+      // Reused chunks were not counted by the build, so the totals come from the chunks themselves.
+      paletteStatsAccumulator = createPaletteStatsAccumulator();
+      for (const tileKey of templateTileKeys) {
+        const chunkBytes = templateChunkSampleBuffers[tileKey];
+        if (chunkBytes) mergePaletteStatsAccumulator(paletteStatsAccumulator, readChunkPaletteStats(chunkBytes));
       }
     }
     if (paletteStatsAccumulator) {
@@ -1030,6 +1138,7 @@ export default class Template {
       templateChunkSamples,
       templateChunkSampleBuffers,
       templateTileKeys,
+      reusedTileKeys: Object.keys(reusedChunkBuffers),
     };
   }
 
@@ -1058,7 +1167,12 @@ export default class Template {
       return undefined;
     }
     const templateBlob = new Blob([bufferBytes], { type: "image/png" });
-    const templateBitmap = await createBitmapPreservingPixels(templateBlob); // Blob -> Bitmap
+    let templateBitmap;
+    try {
+      templateBitmap = await createBitmapPreservingPixels(templateBlob); // Blob -> Bitmap
+    } catch (_) {
+      return undefined; // a damaged tile stays blank instead of failing the whole load or draw
+    }
     if (memorySaving === false) {
       if (!this.chunked || typeof this.chunked !== 'object') {
         this.chunked = {};

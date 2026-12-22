@@ -171,7 +171,7 @@ function extensionsPlugin(target) {
  * (main.js, utilsMaptiler.js, ...): the renamed locals do not exist on the page, so the injected
  * code dies on its first `new Map()` and takes the map hook with it. The build refuses those.
  */
-const LOCAL_GLOBALS_FILES = /[\\/]src[\\/](?:Template|templateManager|templateChunkUtils|exp[\\/]\w+)\.js$/;
+const LOCAL_GLOBALS_FILES = /[\\/]src[\\/](?:Template|templateManager|templateChunkUtils|templateSourceHash|exp[\\/]\w+)\.js$/;
 // Alternate-build modules opt in with this marker.
 const LOCAL_GLOBALS_MARKER = '@local-globals';
 function localGlobalsPlugin() {
@@ -204,7 +204,7 @@ const resultEsbuild = await esbuild.build({
     __INLINE_CSS__: JSON.stringify(inlineCss),
     __TEMPLATE_PIXEL_WORKER_SOURCE__: JSON.stringify(workerBundleJS?.text || '')
   },
-  loader: { '.ttf': 'dataurl' }, // Fonts under src/fonts are inlined as data: URLs (see src/fonts.js)
+  loader: { '.woff2': 'dataurl' }, // Fonts under src/fonts are inlined as data: URLs (see src/fonts.js)
   format: 'iife', // What format the bundler bundles the code into
   target: 'es2020', // What is the minimum version/year that should be supported? When omited, it attempts to support backwards compatability with legacy browsers
   platform: 'browser', // The platform the bundled code will be operating on
