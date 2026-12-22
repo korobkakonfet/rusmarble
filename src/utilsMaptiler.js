@@ -337,12 +337,31 @@ function ensureTemplateCanvasElement(sourceID, width, height) {
   return canvas;
 }
 
-async function syncTemplateCanvasSource(targetCanvas, source) {
+/** Height to store a raster canvas source at. MapLibre gives a square power-of-two texture a
+ * mipmap filter but never builds mipmaps for canvas sources, and WebGL samples such a texture as
+ * opaque black: a 512x512 template zoomed out below 1:1 was a black square. Storing every row
+ * twice makes the canvas non-square; the source's corners are set apart from its size, so it
+ * looks the same on the map.
+ * @since 0.87.167
+ */
+function getRasterSourceHeight(width, height) {
+  const mipmapFiltered = width === height && (width & (width - 1)) === 0;
+  return mipmapFiltered && height * 2 <= getMaxGpuTextureSize() ? height * 2 : height;
+}
+
+/** Draws `source` into the canvas element a map source or the GPU overlay reads.
+ * @param {{id: string}} targetCanvas
+ * @param {ImageData|CanvasImageSource} source
+ * @param {{rasterSource?: boolean}} [options] - rasterSource: read by a MapLibre canvas source
+ *   (see getRasterSourceHeight) rather than by the GPU overlay layer.
+ */
+async function syncTemplateCanvasSource(targetCanvas, source, { rasterSource = false } = {}) {
   const size = resolveCanvasSourceSize(source);
   if (!size) {
     throw new Error("Unsupported template canvas source.");
   }
-  const [width, height] = size;
+  const [width, sourceHeight] = size;
+  const height = rasterSource ? getRasterSourceHeight(width, sourceHeight) : sourceHeight;
   const canvas = ensureTemplateCanvasElement(targetCanvas.id, width, height);
   // No willReadFrequently: this canvas is only ever written to, then read by MapLibre as a
   // texture. Asking for a CPU-backed surface here forces a readback + re-upload on every map
@@ -367,20 +386,28 @@ async function syncTemplateCanvasSource(targetCanvas, source) {
       bitmap = await profiler.measureAsync('canvasUpload:bitmapDecode', () => createImageBitmap(source));
     } catch (_) {
       // Some hardened/anti-fingerprinting builds refuse createImageBitmap on raw ImageData.
-      profiler.measure('canvasUpload:putImageDataFallback', () => context.putImageData(source, 0, 0));
+      profiler.measure('canvasUpload:putImageDataFallback', () => {
+        context.putImageData(source, 0, 0);
+        if (height === sourceHeight) return;
+        // putImageData cannot stretch: do it from a copy.
+        const copy = new OffscreenCanvas(width, sourceHeight);
+        copy.getContext('2d').putImageData(source, 0, 0);
+        context.clearRect(0, 0, width, height);
+        context.drawImage(copy, 0, 0, width, height);
+      });
       return canvas;
     }
     profiler.measure('canvasUpload:bitmapBlit', () => {
       // drawImage does not clear what it covers the way putImageData does, and a partially
       // transparent template would otherwise composite over the previous frame's pixels.
       context.clearRect(0, 0, width, height);
-      context.drawImage(bitmap, 0, 0);
+      context.drawImage(bitmap, 0, 0, width, height);
     });
     bitmap.close?.();
   } else {
     profiler.measure('canvasUpload:drawImage', () => {
       context.clearRect(0, 0, width, height);
-      context.drawImage(source, 0, 0);
+      context.drawImage(source, 0, 0, width, height);
     });
   }
   return canvas;
@@ -411,7 +438,7 @@ export async function addTemplateCanvas(sortID, tileName, templateSize, source, 
   // Back from GPU mode: take it off the GPU layer, or it would be drawn twice.
   if (gpuOverlayIds.has(sourceID)) removeGpuOverlayIds([sourceID]);
   bmCanvas[usage][sourceID] = [geoCoords1, geoCoords2];
-  await syncTemplateCanvasSource({ id: sourceID }, source);
+  await syncTemplateCanvasSource({ id: sourceID }, source, { rasterSource: true });
 
   return controlMapTiler((map, sourceID, geoCoords1, geoCoords2, usage, bmCanvas, initialOpacity) => {
     document.head["__bmCanvas"] = bmCanvas; // sync bmCanvas to document
@@ -534,7 +561,7 @@ export async function addTemplateFullCanvas(sortID, coords, [width, height], sou
   let prefix = "BM";
   const sourceID = `${prefix}-${usage}-full-${sortID}`;
   bmCanvas[usage][sourceID] = [geoCoords1, geoCoords2];
-  await syncTemplateCanvasSource({ id: sourceID }, source);
+  await syncTemplateCanvasSource({ id: sourceID }, source, { rasterSource: true });
   return controlMapTiler((map, sourceID, geoCoords1, geoCoords2, usage, bmCanvas, initialOpacity) => {
     document.head["__bmCanvas"] = bmCanvas;
     if (map["getSource"](sourceID) && map["getLayer"](sourceID)) {
