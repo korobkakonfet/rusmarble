@@ -3679,10 +3679,11 @@ section[data-game-link="store/flags"] [data-game-link="store/flags/flag-75"] { o
 section[data-rm-flags-expanded] .mt-4.flex.justify-center { display: none !important; }
 
 /* Pixel info region button: flag the user owns (10% charge refund there) - soft green glow */
-/* A soft green light behind the emoji, no box or ring: a radial gradient on a pseudo-element that
-   fades to transparent. Painted once like any background - no filter (drop-shadow re-rasterizes the
-   glyph on every repaint and looked jagged at this size), no blur, no animation. `isolation` keeps the
-   light above the button's own background but under the emoji. */
+/* A soft green halo that follows the waved outline of the flag (the Noto glyph and the flags of flagArt.js
+   share it) and ends about 2px away, before the region name and inside the button. Stacked translucent
+   strokes in an SVG, sized in `em` with the emoji: no filter (drop-shadow re-rasterizes the glyph on every
+   repaint and looked jagged at this size), no blur, no animation. `isolation` keeps the halo above the
+   button's own background but under the flag. */
 span.font-flag[data-rm-owned-flag] {
   position: relative;
   isolation: isolate;
@@ -3690,10 +3691,25 @@ span.font-flag[data-rm-owned-flag] {
 span.font-flag[data-rm-owned-flag]::before {
   content: '';
   position: absolute;
-  inset: -9px -10px;
+  inset: -0.5em;
   z-index: -1;
   pointer-events: none;
-  background: radial-gradient(closest-side, rgb(134 239 172 / 0.95), rgb(74 222 128 / 0.75) 35%, rgb(34 197 94 / 0.4) 65%, transparent);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-30 -30 185 154'%3E%3Cg fill='none' stroke='%2322c55e' stroke-opacity='.24' stroke-linejoin='round'%3E%3Cpath stroke-width='46' d='M4.6 12.7C43.2 -6.3 81.8 24.4 120.3 5.4V84.5C81.8 103.5 43.2 72.8 4.6 91.8z'/%3E%3Cpath stroke-width='40' d='M4.6 12.7C43.2 -6.3 81.8 24.4 120.3 5.4V84.5C81.8 103.5 43.2 72.8 4.6 91.8z'/%3E%3Cpath stroke-width='34' d='M4.6 12.7C43.2 -6.3 81.8 24.4 120.3 5.4V84.5C81.8 103.5 43.2 72.8 4.6 91.8z'/%3E%3Cpath stroke-width='28' d='M4.6 12.7C43.2 -6.3 81.8 24.4 120.3 5.4V84.5C81.8 103.5 43.2 72.8 4.6 91.8z'/%3E%3Cpath stroke-width='22' d='M4.6 12.7C43.2 -6.3 81.8 24.4 120.3 5.4V84.5C81.8 103.5 43.2 72.8 4.6 91.8z'/%3E%3Cpath stroke-width='16' d='M4.6 12.7C43.2 -6.3 81.8 24.4 120.3 5.4V84.5C81.8 103.5 43.2 72.8 4.6 91.8z'/%3E%3Cpath stroke-width='10' d='M4.6 12.7C43.2 -6.3 81.8 24.4 120.3 5.4V84.5C81.8 103.5 43.2 72.8 4.6 91.8z'/%3E%3C/g%3E%3C/svg%3E") center / 1.847em auto no-repeat;
+}
+
+/* Flag emojis drawn as other flags. flagSwap.js tags the elements and adds the `background-image` rules
+   (drawn by flagArt.js). The glyph keeps its place in the layout but is transparent; the flag covers it
+   exactly at this size. `::after`, because `::before` is the owned-flag glow. */
+[data-rm-flag-swap] {
+  position: relative;
+  color: transparent !important;
+}
+[data-rm-flag-swap]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: center / 1.248em auto no-repeat;
 }
 
 /* "Update in bot" in the positioning panel, and the account line it shares with Settings. */

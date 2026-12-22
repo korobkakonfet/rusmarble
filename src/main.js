@@ -25,6 +25,7 @@ import { createPixelEffectsUi } from './pixelEffectsUi.js';
 import { initOverlayDodge } from './overlayDodge.js';
 import { initStoreFlagOrder } from './storeFlagOrder.js';
 import { initOwnedFlagGlow } from './ownedFlagGlow.js';
+import { applyFlagSwap } from './flagSwap.js';
 // Extension points. No-ops in this build; see src/extensionPoints.js.
 import * as ext from './extensionPoints.js';
 
@@ -5804,6 +5805,9 @@ readBootStorageValue('bmTemplates', '{}').then(async storageTemplatesValue => {
       'enableKeybinds': false,
       'enableNextTemplatePixelShortcut': true,
       'ruspixelFlagEnabled': true,
+      'historicalFlagsEnabled': true,
+      'sovietFlagsEnabled': false,
+      'austriaHungaryFlagEnabled': false,
       'autoSyncTemplates': true,
       'templateSyncStreams': ['root'],
       'chatDisabled': false,
@@ -5862,6 +5866,7 @@ readBootStorageValue('bmTemplates', '{}').then(async storageTemplatesValue => {
   initOverlayDodge(); // Moves the overlay aside when a wplace panel would be hidden behind it
   initStoreFlagOrder(); // Store → Flags: favourite flags first
   initOwnedFlagGlow(() => apiManager.lastMe?.flagsBitmap); // Pixel info: owned region flag glows green
+  applyFlagSwap(templateManager.userSettings); // Historical / Soviet flags instead of some flag emojis
   const rebuildOverlayIfMissing = async () => {
     if (overlayBuildInFlight || document.getElementById('bm-overlay')) return;
     overlayBuildInFlight = true;
@@ -8302,6 +8307,9 @@ const applyLayoutLanguage = (value = null) => {
   );
   setCheckboxLabelText('bm-template-list-remaining', t('settings.showRemainingCount'));
   setCheckboxLabelText('bm-ruspixel-flag-enabled', t('settings.ruspixelFlag'));
+  setCheckboxLabelText('bm-historical-flags-enabled', t('settings.historicalFlags'));
+  setCheckboxLabelText('bm-soviet-flags-enabled', t('settings.sovietFlags'));
+  setCheckboxLabelText('bm-austria-hungary-flag-enabled', t('settings.austriaHungaryFlag'));
   setCheckboxLabelText('bm-keep-deleted-remote', t('settings.keepDeletedRemote'));
   setCheckboxLabelText('bm-auto-sync-templates', t('settings.autoUpdateTemplates'));
   setCheckboxLabelText('bm-only-current-color-enabled', t('settings.showCurrentColorOnly'));

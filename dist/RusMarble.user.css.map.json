@@ -467,5 +467,8 @@
   "bm-bot-position-ok": "bm-7S",
   "bm-brazil-flag-svg": "bm-7T",
   "bm-keep-deleted-remote": "bm-7U",
-  "bm-mark-wrong-pending": "bm-7V"
+  "bm-mark-wrong-pending": "bm-7V",
+  "bm-historical-flags-enabled": "bm-7W",
+  "bm-soviet-flags-enabled": "bm-7Z",
+  "bm-austria-hungary-flag-enabled": "bm-7-"
 }

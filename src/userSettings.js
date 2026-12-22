@@ -1,5 +1,6 @@
 import { CUSTOM_LAYOUT_THEME } from './customTheme.js';
 import { applyWidePalette } from './utils.js';
+import { applyFlagSwap, areHistoricalFlagsEnabled } from './flagSwap.js';
 import { PENDING_CHECK_REFRESH_EVENT } from './pendingPaintCheck.js';
 
 /**
@@ -435,6 +436,39 @@ export function buildUserSettingsSection({
             } else {
               instance.handleDisplayStatus("Ruspixel flag background disabled for Pixel Info.");
             }
+          });
+        }).buildElement()
+        .addCheckbox({'id': 'bm-historical-flags-enabled', 'textContent': t('settings.historicalFlags'), 'checked': areHistoricalFlagsEnabled(templateManager.userSettings)}, (instance, label, checkbox) => {
+          label.title = t('settings.historicalFlagsTitle');
+          checkbox.addEventListener('change', async () => {
+            templateManager.userSettings.historicalFlagsEnabled = checkbox.checked;
+            if (checkbox.checked) { // Excludes the Soviet flags
+              templateManager.userSettings.sovietFlagsEnabled = false;
+              const sovietCheckbox = document.getElementById('bm-soviet-flags-enabled');
+              if (sovietCheckbox) sovietCheckbox.checked = false;
+            }
+            applyFlagSwap(templateManager.userSettings);
+            await templateManager.storeUserSettings();
+          });
+        }).buildElement()
+        .addCheckbox({'id': 'bm-soviet-flags-enabled', 'textContent': t('settings.sovietFlags'), 'checked': templateManager.userSettings?.sovietFlagsEnabled === true}, (instance, label, checkbox) => {
+          label.title = t('settings.sovietFlagsTitle');
+          checkbox.addEventListener('change', async () => {
+            templateManager.userSettings.sovietFlagsEnabled = checkbox.checked;
+            // Excludes the historical flags. Also when turned off: older settings can have both saved as on.
+            templateManager.userSettings.historicalFlagsEnabled = false;
+            const historicalCheckbox = document.getElementById('bm-historical-flags-enabled');
+            if (historicalCheckbox) historicalCheckbox.checked = false;
+            applyFlagSwap(templateManager.userSettings);
+            await templateManager.storeUserSettings();
+          });
+        }).buildElement()
+        .addCheckbox({'id': 'bm-austria-hungary-flag-enabled', 'textContent': t('settings.austriaHungaryFlag'), 'checked': templateManager.userSettings?.austriaHungaryFlagEnabled === true}, (instance, label, checkbox) => {
+          label.title = t('settings.austriaHungaryFlagTitle');
+          checkbox.addEventListener('change', async () => {
+            templateManager.userSettings.austriaHungaryFlagEnabled = checkbox.checked;
+            applyFlagSwap(templateManager.userSettings);
+            await templateManager.storeUserSettings();
           });
         }).buildElement()
         .addCheckbox({'id': 'bm-auto-sync-templates', 'textContent': t('settings.autoUpdateTemplates'), 'checked': templateManager.isTemplateAutoSyncEnabled()}, (instance, label, checkbox) => {
