@@ -567,6 +567,8 @@ export default class TemplateManager {
       this.templatesJSON.templates[storageKey].timeArchiveMeta = timeArchiveMeta;
     }
     template.enabled = templateEnabled;
+    template.keepOn = templateEnabled && options?.keepOn === true;
+    this.templatesJSON.templates[storageKey].keepOn = template.keepOn;
     if (options?.remote) {
       this._applyRemoteFields(template, this.templatesJSON.templates[storageKey], options);
     }
@@ -3021,6 +3023,7 @@ export default class TemplateManager {
     templateInstance.persistBitmapTiles = Object.keys(tilesbase64).length > 0;
     templateInstance.persistChunkSamples = Object.keys(samplesBase64).length > 0;
     templateInstance.enabled = templateValue.enabled ?? true;
+    templateInstance.keepOn = templateInstance.enabled && templateValue.keepOn === true;
     templateInstance.isRemote = templateValue.remote === true;
     templateInstance.remoteName = templateValue.remoteName ?? null;
     templateInstance.remoteManual = templateValue.remoteManual === true;
@@ -3367,12 +3370,16 @@ export default class TemplateManager {
     }).sort((a, b) => a.sortID - b.sortID);
   }
 
-  /** Gets the key that indicates if the toggled status is unchanged, so we can skip redrawing the overlay
+  /** Gets the key that tells whether a tile has to be counted again.
+   * The counts don't depend on which colors are switched on; only an error map limited to the
+   * enabled colors does, so the colors are part of the key in that mode alone.
    * @param {number[]} tileCoords
    * @since 0.85.30
    */
   getTileCacheKey(tileCoords) {
-    const displayedColors = this.getDisplayedColorsSorted();
+    const displayedColors = this.isErrorMapShown() && this.isErrorMapOnlyEnabledColorsShown()
+      ? this.getDisplayedColorsSorted()
+      : [];
     const involvedTemplates = this.getInvolvedTemplates(tileCoords);
     return this.getTileCacheKeyFromCalculated(displayedColors, involvedTemplates);
   }
@@ -3512,7 +3519,9 @@ export default class TemplateManager {
   }
 
   /** Switch templates on/off by whether they are in view. A template the user turned off has
-   * `enabled: false` without `autoDisabled`, so it is never switched back on here.
+   * `enabled: false` without `autoDisabled`, so it is never switched back on here. One the user
+   * turned on while it was off-screen has `keepOn` and stays on; only its visible tiles are drawn,
+   * like any other template's.
    * @param {Set<string>} visiblePrefixes
    * @returns {number[]} sortIDs of templates that were just switched on
    */
@@ -3521,7 +3530,7 @@ export default class TemplateManager {
     let changed = false;
     for (const template of this.templatesArray ?? []) {
       if (!this.isTemplateUserEnabled(template)) continue;
-      const inView = this.isTemplateInPrefixes(template, visiblePrefixes);
+      const inView = template.keepOn === true || this.isTemplateInPrefixes(template, visiblePrefixes);
       if (inView === (template.enabled === true)) continue;
       template.enabled = inView;
       template.autoDisabled = !inView;

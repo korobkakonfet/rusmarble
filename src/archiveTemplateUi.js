@@ -1160,6 +1160,7 @@ export const createArchiveTemplateUi = (deps = {}) => {
             [buildRect.tx1, buildRect.ty1, buildRect.px1, buildRect.py1],
             {
               enabled: targetTemplate ? (targetTemplate.enabled || targetTemplate.autoDisabled === true) : true,
+              keepOn: targetTemplate?.keepOn === true,
               timeArchiveMeta,
             }
           );

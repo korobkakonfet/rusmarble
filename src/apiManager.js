@@ -1298,11 +1298,25 @@ export default class ApiManager {
         });
       }
     };
+    /** The z-index an element is stacked with among the page's top-level layers: that of its
+     * outermost positioned ancestor (or itself) that has one. Null when none does. */
+    const getPageLevel = (element) => {
+      let level = null;
+      for (let node = element; node && node !== document.body; node = node.parentElement) {
+        const { position, zIndex } = getComputedStyle(node);
+        if (position !== 'static' && Number.isFinite(parseInt(zIndex, 10))) level = parseInt(zIndex, 10);
+      }
+      return level;
+    };
     /** A ring that spins around the card, a badge that drops onto the name and sparkles around
      * it. All live on a layer that follows the card every frame and goes once the card is gone. */
     const showDecor = (card, nameAnchor) => {
       if (!card?.isConnected || (!fx.border && !fx.crown && !fx.sparkles && fx.ambient === 'none')) return;
       const layer = createLayer(0);
+      // Level with the card (later in the page, so just above it) instead of above everything:
+      // wplace's popups, like the alliance preview, open over the card and must cover the ring.
+      const cardLevel = getPageLevel(card);
+      if (cardLevel !== null) layer.style.zIndex = String(cardLevel);
       const ringWidth = fx.borderWidth;
       const radius = measured.radius || '12px';
       // Positioned/sized by `follow`. The glow is a static box-shadow on its own element: a CSS
@@ -1513,7 +1527,7 @@ export default class ApiManager {
           return;
         }
         const cardRect = card.getBoundingClientRect();
-        // The layer sits above everything, so it has to hide itself when a wplace modal (e.g. a
+        // The layer may sit above everything, so it has to hide itself when a wplace modal (e.g. a
         // leaderboard opened from the card) covers the card — otherwise the ring floats on top.
         const isHidden = !cardRect.width || !cardRect.height || isCardCovered(cardRect);
         if (isHidden !== hidden) {
@@ -1972,15 +1986,19 @@ export default class ApiManager {
           const fullKeyChanged = !this.tileCache[tileKey] || this.tileCache[tileKey]["fullKey"] !== fullKey;
           const lastModifiedChanged = !this.tileCache[tileKey] || this.tileCache[tileKey]["lastModified"] !== lastModified;
           const errorMapChanged = !this.tileCache[tileKey] || this.tileCache[tileKey]["errorMap"] !== errorMap;
+          // Cleared progress is recounted from the page's last copy of the tile, but only so many
+          // copies are kept: a tile without one has to be counted here even if it hasn't changed.
+          const progressMissing = !this.templateManager.tileProgress.has(tileKey);
           consoleLog(this.tileCache[tileKey]);
           consoleLog(fullKey, lastModified, errorMap);
           consoleLog(fullKeyChanged, lastModifiedChanged, errorMapChanged);
-          if (!fullKeyChanged && !lastModifiedChanged && !errorMapChanged) {
+          if (!fullKeyChanged && !lastModifiedChanged && !errorMapChanged && !progressMissing) {
             consoleLog(`Unchanged tile: "${tileKey}"`);
           } else {
             if ((
               fullKeyChanged ||
               lastModifiedChanged ||
+              progressMissing ||
               (errorMapChanged && errorMap) // error map toggled on
             )) {
               await this.templateManager.countTemplateStatus(blobData, tileCoordsTile);

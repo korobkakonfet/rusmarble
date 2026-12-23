@@ -1418,6 +1418,74 @@ const collectDefaceExamplesFromSamples = ({
   }
 };
 
+/** Fills the example reservoirs from the WASM scan's missingMask.
+ *
+ * Same distribution as addPixelExampleToReservoir / addUnpaintedPixelExampleToReservoir (the n-th
+ * pixel of a colour is kept with probability exampleMax / n), but one random draw covers the whole
+ * run up to the next kept pixel: `gap` starts at a uniform draw and grows by n / (n - exampleMax)
+ * per pixel, and crossing 1 means "keep this one". Unpainted templates have up to a million missing
+ * pixels a tile, and a draw plus entry bookkeeping for each was most of the scan.
+ * The draw is memoryless, so only the seen counts have to be carried between chunks of a tile.
+ * The mask is non-zero only for pixels inside the tile, so there is no bounds check here.
+ * @since 0.87.175
+ */
+const collectMissingExamples = ({
+  sampleData, missingMask, paletteCount, tilePixels, tileSize, offsetX, offsetY, tileCoords,
+  paletteStats, exampleMax, randomFn,
+}) => {
+  const slotCount = paletteCount + 1;
+  const entries = new Array(slotCount).fill(null);
+  const seen = new Float64Array(slotCount);
+  const gap = new Float64Array(slotCount);
+  const unpaintedSeen = new Float64Array(slotCount);
+  const unpaintedGap = new Float64Array(slotCount);
+  const { x, y, count } = sampleData;
+
+  for (let i = 0; i < count; i++) {
+    const maskVal = missingMask[i];
+    if (maskVal === 0) continue;
+    const slot = maskVal - 1;
+    let entry = entries[slot];
+    if (entry === null) {
+      const colorKey = slot < paletteCount ? (paletteKeyByIndex[slot] || TEMPLATE_OTHER_COLOR_KEY) : TEMPLATE_OTHER_COLOR_KEY;
+      entry = paletteStats[colorKey]
+        ?? (paletteStats[colorKey] = { painted: 0, paintedAndEnabled: 0, missing: 0, examplesEnabled: [] });
+      entries[slot] = entry;
+      seen[slot] = Math.max(Number(entry._exampleSeenCount) || 0, entry.examplesEnabled.length);
+      gap[slot] = randomFn();
+      unpaintedSeen[slot] = Math.max(Number(entry._exampleUnpaintedSeenCount) || 0, entry.examplesUnpainted?.length || 0);
+      unpaintedGap[slot] = randomFn();
+    }
+    const pixelX = offsetX + x[i];
+    const pixelY = offsetY + y[i];
+
+    const n = ++seen[slot];
+    if (entry.examplesEnabled.length < exampleMax) {
+      entry.examplesEnabled.push([tileCoords, [pixelX, pixelY]]);
+    } else if ((gap[slot] *= n / (n - exampleMax)) >= 1) {
+      entry.examplesEnabled[Math.floor(randomFn() * exampleMax)] = [tileCoords, [pixelX, pixelY]];
+      gap[slot] = randomFn();
+    }
+
+    if (tilePixels[(pixelY * tileSize + pixelX) * 4 + 3] >= 1) continue;
+    const unpaintedN = ++unpaintedSeen[slot];
+    if (entry.examplesUnpainted === undefined) entry.examplesUnpainted = [];
+    if (entry.examplesUnpainted.length < exampleMax) {
+      entry.examplesUnpainted.push([tileCoords, [pixelX, pixelY]]);
+    } else if ((unpaintedGap[slot] *= unpaintedN / (unpaintedN - exampleMax)) >= 1) {
+      entry.examplesUnpainted[Math.floor(randomFn() * exampleMax)] = [tileCoords, [pixelX, pixelY]];
+      unpaintedGap[slot] = randomFn();
+    }
+  }
+
+  for (let slot = 0; slot < slotCount; slot++) {
+    const entry = entries[slot];
+    if (entry === null) continue;
+    entry._exampleSeenCount = seen[slot];
+    if (unpaintedSeen[slot] > 0) entry._exampleUnpaintedSeenCount = unpaintedSeen[slot];
+  }
+};
+
 export const collectTemplateProgressFromSamples = ({
   sampleData,
   tilePixels,
@@ -1508,25 +1576,11 @@ export const collectTemplateProgressFromSamples = ({
       }
       // Collect examples via missingMask (second pass — cheap byte scan)
       if (isEnabled && exampleMax > 0) {
-        const safeTileSize = Math.max(1, Math.trunc(Number(tileSize) || 0));
-        for (let i = 0; i < sampleData.count; i++) {
-          const maskVal = missingMask[i];
-          if (maskVal === 0) continue;
-          const paletteIndex = maskVal - 1;
-          const colorKey = paletteIndex < paletteCount ? (paletteKeyByIndex[paletteIndex] || TEMPLATE_OTHER_COLOR_KEY) : TEMPLATE_OTHER_COLOR_KEY;
-          let entry = paletteStats[colorKey];
-          if (entry === undefined) {
-            entry = { painted: 0, paintedAndEnabled: 0, missing: 0, examplesEnabled: [] };
-            paletteStats[colorKey] = entry;
-          }
-          const pixelX = offsetX + sampleData.x[i];
-          const pixelY = offsetY + sampleData.y[i];
-          if (pixelX < 0 || pixelY < 0 || pixelX >= safeTileSize || pixelY >= safeTileSize) continue;
-          addPixelExampleToReservoir(entry, tileCoords, pixelX, pixelY, exampleMax, randomFn);
-          if (tilePixels instanceof Uint8ClampedArray && tilePixels[(pixelY * safeTileSize + pixelX) * 4 + 3] < 1) {
-            addUnpaintedPixelExampleToReservoir(entry, tileCoords, pixelX, pixelY, exampleMax, randomFn);
-          }
-        }
+        collectMissingExamples({
+          sampleData, missingMask, paletteCount, tilePixels,
+          tileSize: Math.max(1, Math.trunc(Number(tileSize) || 0)),
+          offsetX, offsetY, tileCoords, paletteStats, exampleMax, randomFn,
+        });
       }
       return { paintedCount, wrongCount, requiredCount };
     }

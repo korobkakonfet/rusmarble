@@ -5207,7 +5207,7 @@ function resolveTemplateOverlayMapInstance() {
 
 /** Grey out template-list rows whose template has no tile in view, whether it is ticked or not.
  * Only a class flip, so it is cheap enough to run on every moveend. Uses the same padded viewport
- * as the auto enable/disable, so a ticked row is never greyed.
+ * as the auto enable/disable, and skips templates kept on by hand, so a ticked row is never greyed.
  */
 function markOffscreenTemplateRows() {
   const rows = document.querySelectorAll('#bm-templatefilter-list [data-sort-id]');
@@ -5218,7 +5218,7 @@ function markOffscreenTemplateRows() {
   const bySortID = new Map((templateManager?.templatesArray ?? []).map((template) => [String(template.sortID), template]));
   rows.forEach((row) => {
     const template = bySortID.get(row.dataset.sortId);
-    const offscreen = !!(visiblePrefixes?.size && template && !templateManager.isTemplateInPrefixes(template, visiblePrefixes));
+    const offscreen = !!(visiblePrefixes?.size && template && template.keepOn !== true && !templateManager.isTemplateInPrefixes(template, visiblePrefixes));
     row.classList.toggle('bm-template-offscreen', offscreen);
   });
 }
@@ -9573,6 +9573,7 @@ async function buildOverlayMain() {
           const templateJSON = templateManager.templatesJSON.templates[key]
           // Intent, not the live flag: a template off only for being off-screen stays on.
           templateJSON.enabled = templateManager.isTemplateUserEnabled(t);
+          templateJSON.keepOn = t.keepOn === true;
           templateJSON.palette = t.colorPalette;
         }
       })
@@ -11359,8 +11360,8 @@ async function buildOverlayMain() {
 
       const toggle = document.createElement('input');
       toggle.type = 'checkbox';
-      // Off only for being off-screen: ticked in intent, shown as a dash. Clicking it unticks,
-      // which is a manual disable that the viewport will not undo.
+      // Off only for being off-screen: ticked in intent, shown as a dash. Clicking the dash turns
+      // the template on for good (keepOn); clicking again unticks it, which the viewport won't undo.
       toggle.checked = templateManager.isTemplateUserEnabled(template);
       toggle.indeterminate = template.autoDisabled === true;
       // Hovering the checkbox is a strong hint the user is about to enable it. Start extracting
@@ -11370,9 +11371,16 @@ async function buildOverlayMain() {
         try { templateManager.prewarmTemplateVisibleTiles(template); } catch (_) {}
       });
       toggle.addEventListener('change', async () => {
+        // The browser reports a click on the dash as an untick, but the user is turning it on.
+        if (template.autoDisabled === true) toggle.checked = true;
         template.enabled = toggle.checked;
-        // A manual choice: unticked stays off even when in view; ticked is left to the viewport.
         template.autoDisabled = false;
+        // A manual choice: unticked stays off even when in view, and one ticked while off-screen
+        // stays on until unticked. Ticked in view, it is left to the viewport.
+        const visiblePrefixes = templateManager.isOffscreenCullingOn() ? templateManager.getVisibleTilePrefixes() : null;
+        template.keepOn = toggle.checked && !!visiblePrefixes?.size
+          && !templateManager.isTemplateInPrefixes(template, visiblePrefixes);
+        markOffscreenTemplateRows();
         row.classList.toggle('bm-template-inactive', !toggle.checked);
         if (row.title === t('templates.offscreenTitle')) row.removeAttribute('title');
         overlayMain.handleDisplayStatus(
@@ -11622,6 +11630,7 @@ async function buildOverlayMain() {
       if (templateManager.isTemplateUserEnabled(template) === nextEnabled) continue;
       template.enabled = nextEnabled;
       template.autoDisabled = false;
+      template.keepOn = false;
       changedCount += 1;
       templateManager.clearTileProgress(template);
       if (!nextEnabled) {

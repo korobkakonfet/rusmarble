@@ -748,7 +748,11 @@ body[data-rm-theme="halloween"] .bg-base-content\/10 {
 
 :root[data-theme="dark"] .bm-ruspixel-flag-text,
 :root > body[data-rm-theme="halloween"] .bm-ruspixel-flag-text {
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.65);
+  /* The flag's own blue is nearly invisible on a dark card. No shadow either: the letters are a
+   * clipped background, so it is painted over them and dims them. */
+  --rm-flag-text-blue: #6ea8ff;
+  --rm-flag-text-red: #ff6a5c;
+  text-shadow: none;
 }
 
 .bm-ruspixel-flag {
@@ -762,7 +766,7 @@ body[data-rm-theme="halloween"] .bg-base-content\/10 {
 }
 
 .bm-ruspixel-flag-text {
-  background-image: linear-gradient(90deg, #f0f0f0 0%, #f0f0f0 33.33%, #0039a6 33.33%, #0039a6 66.66%, #d52b1e 66.66%, #d52b1e 100%);
+  background-image: linear-gradient(90deg, #f0f0f0 0% 33.33%, var(--rm-flag-text-blue, #0039a6) 33.33% 66.66%, var(--rm-flag-text-red, #d52b1e) 66.66% 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -800,7 +804,7 @@ body[data-rm-theme="halloween"] .bg-base-content\/10 {
  * alliance name itself is styled on a span inside the button (see apiManager), so the button keeps
  * wplace's own look; the `!important` here only guards that span against inherited overrides. */
 :root .bm-ruspixel-flag-text.bm-ruspixel-flag-text {
-  background: linear-gradient(90deg, #f0f0f0 0%, #f0f0f0 33.33%, #0039a6 33.33%, #0039a6 66.66%, #d52b1e 66.66%, #d52b1e 100%) !important;
+  background: linear-gradient(90deg, #f0f0f0 0% 33.33%, var(--rm-flag-text-blue, #0039a6) 33.33% 66.66%, var(--rm-flag-text-red, #d52b1e) 66.66% 100%) !important;
   -webkit-background-clip: text !important;
   background-clip: text !important;
   color: transparent !important;
@@ -914,8 +918,15 @@ body[data-rm-theme="halloween"] .bg-base-content\/10 {
   background-position: center !important;
   background-repeat: no-repeat !important;
 }
-.bm-ruspixel-flag[data-rm-flag-tone="dark"] .bm-ruspixel-flag-text {
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.65);
+:root:root .bm-ruspixel-flag[data-rm-flag-tone="light"] .bm-ruspixel-flag-text {
+  --rm-flag-text-blue: #0039a6;
+  --rm-flag-text-red: #d52b1e;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+}
+:root:root .bm-ruspixel-flag[data-rm-flag-tone="dark"] .bm-ruspixel-flag-text {
+  --rm-flag-text-blue: #6ea8ff;
+  --rm-flag-text-red: #ff6a5c;
+  text-shadow: none;
 }
 
 /* Smooth transitions for minimize/maximize functionality */

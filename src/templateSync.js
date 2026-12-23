@@ -1434,6 +1434,7 @@ export function createTemplateSync({
           remote: true,
           ...remoteFields,
           enabled: preferredTemplate ? existingEnabled : defaultEnabled,
+          keepOn: matchingRemoteTemplates.some((t) => t.keepOn === true),
           reuseChunksFrom: templatesToReplace,
           deferPersist: true,
           deferListRebuild: true,
@@ -1722,6 +1723,7 @@ export function createTemplateSync({
           convertToPalette: true,
           normalizeSamplesToPalette: true,
           enabled: nextEnabled,
+          keepOn: preferredTemplate?.keepOn === true,
         }
       );
       if (created && existingPalette) {
