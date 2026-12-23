@@ -185,6 +185,7 @@ export const createTemplateCreationUi = (deps = {}) => {
       backdrop.style.zIndex = '10050';
 
       const panel = document.createElement('section');
+      panel.className = 'rm-palette-dialog';
       panel.style.width = previewImageData
         ? 'min(900px, calc(100vw - 24px))'
         : 'min(560px, calc(100vw - 24px))';
@@ -630,22 +631,6 @@ export const createTemplateCreationUi = (deps = {}) => {
       remoteTemplateBuilderSession.close(null);
     }
 
-    const normalizeStream = (value) => {
-      const text = String(value ?? '').trim().toLowerCase();
-      return text || 'root';
-    };
-    const configuredStreams = (() => {
-      const source = Array.isArray(options?.configuredStreams) ? options.configuredStreams : [];
-      const unique = [];
-      const seen = new Set();
-      for (const entry of source) {
-        const stream = normalizeStream(entry);
-        if (seen.has(stream)) continue;
-        seen.add(stream);
-        unique.push(stream);
-      }
-      return unique.length ? unique : ['root'];
-    })();
     const initialTemplateName = String(options?.initialTemplateName ?? '').trim();
     const fetchSuggestedNames = typeof options?.fetchSuggestedNames === 'function' ? options.fetchSuggestedNames : null;
     return new Promise((resolve) => {
@@ -653,9 +638,7 @@ export const createTemplateCreationUi = (deps = {}) => {
       panel.id = 'bm-remote-template-window';
       panel.className = 'bm-text-template-window';
       panel.style.width = '360px';
-      panel.style.height = '232px';
       panel.style.minWidth = '320px';
-      panel.style.minHeight = '220px';
       panel.style.right = '20px';
       panel.style.bottom = '20px';
 
@@ -701,35 +684,11 @@ export const createTemplateCreationUi = (deps = {}) => {
       nameGroup.appendChild(nameInputWrap);
       body.appendChild(nameGroup);
 
-      const controls = document.createElement('div');
-      controls.className = 'bm-text-template-window-controls';
-
-      const configuredGroup = document.createElement('div');
-      configuredGroup.className = 'bm-text-template-window-control';
-      const configuredLabel = document.createElement('label');
-      configuredLabel.className = 'bm-text-template-window-label';
-      configuredLabel.textContent = tt('dialog.remote.configuredStreams', 'Configured Streams');
-      const configuredMeta = document.createElement('div');
-      configuredMeta.className = 'bm-text-template-window-meta';
-      configuredMeta.style.border = '1px solid var(--bm-border-strong)';
-      configuredMeta.style.borderRadius = '6px';
-      configuredMeta.style.padding = '6px 8px';
-      configuredMeta.style.background = 'var(--bm-subtle-bg)';
-      configuredMeta.style.minHeight = '26px';
-      configuredMeta.style.boxSizing = 'border-box';
-      configuredMeta.style.display = 'flex';
-      configuredMeta.style.alignItems = 'center';
-      configuredMeta.textContent = configuredStreams.join(', ');
-      configuredGroup.appendChild(configuredLabel);
-      configuredGroup.appendChild(configuredMeta);
-      controls.appendChild(configuredGroup);
-      body.appendChild(controls);
-
       const info = document.createElement('div');
       info.className = 'bm-text-template-window-meta';
       info.textContent = tt(
         'dialog.remote.info',
-        'Imports as a local template. Configured streams are searched in order until the name is found.'
+        'Finds any template by name and keeps it up to date.'
       );
       body.appendChild(info);
 

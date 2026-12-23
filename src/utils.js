@@ -650,9 +650,10 @@ const downloadArchiveTile = async (tx, ty, options = {}) => {
  * download the same bundle again for every version and every tile. Promises, so concurrent
  * requests for one bundle share a download; insertion order doubles as LRU order. */
 const archiveContainerCache = new Map();
-const ARCHIVE_CONTAINER_CACHE_LIMIT = 64;
+/** About 200-700KB each. Archive mode's playback holds three weeks of every tile on screen. */
+export const ARCHIVE_CONTAINER_CACHE_LIMIT = 160;
 
-const fetchArchiveContainer = (url) => {
+export const fetchArchiveContainer = (url) => {
   const cached = archiveContainerCache.get(url);
   if (cached) {
     archiveContainerCache.delete(url);

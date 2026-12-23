@@ -1,3 +1,5 @@
+import { runTask } from './statusBoard.js';
+
 const normalizeUpdatedAt = (value) => {
   if (value === undefined || value === null) return null;
   if (typeof value === 'number') {
@@ -235,6 +237,30 @@ export function createTemplateSync({
     }
     return changed;
   };
+  /** Records which templates added by name are in this stream's listing now. The list then shows
+   * them as the stream's own; they stay "added by name", so leaving the stream does not delete them.
+   * @returns {boolean} whether any template changed
+   */
+  const markListedManualTemplates = (templateItems, stream) => {
+    if (!Array.isArray(templateItems)) return false;
+    const listed = new Set();
+    for (const entry of templateItems) {
+      const { entryMeta, templateName, remoteStream } = parseTemplateEntry(entry, stream);
+      if (templateName && entryMeta?.['deleted'] !== true) listed.add(`${remoteStream}:${templateName}`);
+    }
+    let changed = false;
+    for (const template of templateManager.templatesArray ?? []) {
+      const store = template?.storageKey ? templateManager.templatesJSON?.templates?.[template.storageKey] : null;
+      if (!store || !(template.remoteManual === true || store.remoteManual === true)) continue;
+      const current = getRemoteTemplateStream(template, store);
+      if (current !== normalizeRemoteStream(stream)) continue;
+      const isListed = listed.has(`${current}:${template.remoteName || template.displayName}`);
+      if ((store.remoteListed === true) === isListed) continue;
+      store.remoteListed = isListed;
+      changed = true;
+    }
+    return changed;
+  };
   /** Whether the user detached a local copy from this server template (moved it away from the
    * server's position). Such a copy stands in for the template in stream syncs. */
   const hasDetachedCopy = (templateName, remoteStream) => {
@@ -286,7 +312,7 @@ export function createTemplateSync({
   const REMOTE_KEYS = [
     'remoteName', 'remoteManual', 'remoteStream', 'remoteCoords', 'remoteUpdatedAt', 'remoteImageUpdatedAt',
     'remoteFlagsCheckedAt', 'remoteFlagsCheckedAtLocal', 'remoteFlagsAppliedAt', 'remoteToTop', 'remoteToTopAt',
-    'remoteHighlighted', 'remoteHighlightedAt', 'remoteOrder', 'remotePaletteRebuiltFor',
+    'remoteHighlighted', 'remoteHighlightedAt', 'remoteOrder', 'remotePaletteRebuiltFor', 'remoteListed',
   ];
   /** Turns a synced template whose bot template was deleted into a local one: image, position
    * and name stay; it just stops syncing. */
@@ -826,6 +852,10 @@ export function createTemplateSync({
       const entriesToCheck = [];
       for (const { stream, templateItems } of polledListings) {
         if (retagMembershipStreams(templateItems, stream)) await templateManager.storeTemplates();
+        if (markListedManualTemplates(templateItems, stream)) {
+          await templateManager.storeTemplates();
+          templateManager.requestListRebuild?.();
+        }
         await adoptLegacyLocalTemplates(templateItems, stream);
         await syncRemoteTemplateFlags(templateItems, stream);
         await pruneMissingRemoteTemplates(templateItems, stream);
@@ -1502,7 +1532,13 @@ export function createTemplateSync({
     })
   );
 
-  const importTemplateByName = async ({
+  const importTemplateByName = (options = {}) => runTask(
+    'status.task.import',
+    { name: String(options?.templateName ?? '').trim() },
+    () => runImportTemplateByName(options)
+  );
+
+  const runImportTemplateByName = async ({
     templateName,
     onStatus,
     onError,
@@ -1642,7 +1678,7 @@ export function createTemplateSync({
           }
         }
         if (!syncedTemplate) {
-          throw new Error(`Template "${trimmedName}" was not found in configured streams: ${streams.join(', ')}.`);
+          throw new Error(`Template "${trimmedName}" was not found on the server.`);
         }
         if (typeof statusHandler === 'function') {
           statusHandler(`Synced "${trimmedName}" from stream "${syncedStream}" as a tracked template.`);
@@ -1665,7 +1701,7 @@ export function createTemplateSync({
         }
       }
       if (!payload) {
-        throw new Error(`Template "${trimmedName}" was not found in configured streams: ${streams.join(', ')}.`);
+        throw new Error(`Template "${trimmedName}" was not found on the server.`);
       }
 
       const matchingTemplates = replaceExistingMatches ? findLocalTemplatesByName(trimmedName) : [];
@@ -1745,6 +1781,7 @@ export function createTemplateSync({
     buildTemplateFilterList: buildTemplateFilterListOverride,
     buildColorFilterList: buildColorFilterListOverride,
     knownManualEntries = null,
+    task = null,
   } = {}) => {
     const statusHandler = typeof onStatus === 'function' ? onStatus : autoSyncOnStatus;
     try {
@@ -1768,6 +1805,12 @@ export function createTemplateSync({
       const cancelPrefetches = [];
       syncMetadataDirty = false;
       try {
+        const total = streamListings.reduce((sum, { templateItems }) => sum + (templateItems?.length ?? 0), 0);
+        let checked = 0;
+        const reportProgress = (templateName) => {
+          task?.say('status.task.syncOne', { name: templateName });
+          task?.step(checked++, total);
+        };
         for (const { stream, templateItems } of streamListings) {
           if (!Array.isArray(templateItems) || templateItems.length === 0) {
             continue;
@@ -1779,6 +1822,7 @@ export function createTemplateSync({
           // Downloads for this stream run ahead while the loop below builds templates one by one.
           cancelPrefetches.push(prefetchTemplatePayloads(parsedEntries));
           for (const { entryMeta, templateName, remoteStream } of parsedEntries) {
+            reportProgress(templateName);
             if (!templateName) { continue; }
             listedKeys.add(`${remoteStream}:${templateName}`);
             if (entryMeta?.['deleted'] === true) { continue; }
@@ -1797,6 +1841,8 @@ export function createTemplateSync({
             }
           }
         }
+        task?.say('status.task.sync');
+        task?.step(total, total);
         // Templates added by name may not appear in any listing, so refresh them from their meta.
         // Their metas are independent reads, so fetch them together.
         const manualEntries = (await fetchManualTemplateEntries(
@@ -1868,10 +1914,8 @@ export function createTemplateSync({
    * import and it finishes immediately.
    */
   const syncTemplatesFromServer = async (options = {}) => {
-    const run = serverSyncChain.then(
-      () => runSyncTemplatesFromServer(options),
-      () => runSyncTemplatesFromServer(options)
-    );
+    const sync = () => runTask('status.task.sync', {}, (task) => runSyncTemplatesFromServer({ ...options, task }));
+    const run = serverSyncChain.then(sync, sync);
     // Keep the chain alive regardless of this run's outcome; the caller still sees the rejection.
     serverSyncChain = run.catch(() => {});
     return run;

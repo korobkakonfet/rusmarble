@@ -19,6 +19,7 @@ import {
 } from './templateFilterWasm.js';
 import { convertImageDataToWplacePalette, templatePalettePackedSet } from './templatePaletteConversion.js';
 import { uint8ToBase64, compressTemplateBufferPayload, createBitmapPreservingPixels } from './utils.js';
+import { decodeArchiveTileHere } from './archiveTileCodec.js';
 import { WorkerSampleCache } from './templateSampleResidency.js';
 
 // Decoded chunk samples kept between tile scans; see templateSampleResidency.js.
@@ -163,6 +164,11 @@ const decodeTilePixelsInWorker = async (tileBytes, tileSize) => {
 };
 
 const handlers = {
+  /** One tile of the canvas archive, see archiveTileCodec.js. */
+  decodeArchiveTile({ version, container, wasmBytes }) {
+    return { archivePng: decodeArchiveTileHere(version, container, wasmBytes) };
+  },
+
   /** Count progress for every template chunk that lands on one map tile, in a single call.
    * Doing all chunks together means the tile's pixels are decoded once and never copied: the
    * per-chunk variant had to hand the main thread's buffer over by transfer, forcing a fresh
@@ -881,6 +887,9 @@ self.onmessage = async (event) => {
     }
     if (result?.pixelData instanceof Uint8ClampedArray) {
       transferList.push(result.pixelData.buffer);
+    }
+    if (result?.archivePng instanceof ArrayBuffer) {
+      transferList.push(result.archivePng);
     }
     if (Array.isArray(result?.chunkResults)) {
       result.chunkResults.forEach((entry) => {

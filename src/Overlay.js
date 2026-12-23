@@ -1,4 +1,6 @@
-﻿/** The overlay builder for the Rus Marble script.
+﻿import { postStatusMessage } from './statusBoard.js';
+
+/** The overlay builder for the Rus Marble script.
  * @description This class handles the overlay UI for the Rus Marble script.
  * @class Overlay
  * @since 0.0.2
@@ -52,8 +54,6 @@ export default class Overlay {
     this.apiManager = null; // The API manager instance. Later populated when setApiManager is called
     
     this.outputStatusId = 'bm-output-status'; // ID for status element
-    this.statusLabel = 'Status';
-    this.errorLabel = 'Error';
 
     this.overlay = null; // The overlay root DOM HTMLElement
     this.currentParent = null; // The current parent HTMLElement in the overlay
@@ -65,11 +65,6 @@ export default class Overlay {
    * @since 0.41.4
    */
   setApiManager(apiManager) {this.apiManager = apiManager;}
-
-  setStatusLabels({ status = 'Status', error = 'Error' } = {}) {
-    this.statusLabel = String(status || 'Status');
-    this.errorLabel = String(error || 'Error');
-  }
 
   /** Creates an element.
    * For **internal use** of the {@link Overlay} class.
@@ -487,7 +482,7 @@ export default class Overlay {
       'textContent': '?',
       'className': 'bm-help',
       'onclick': () => {
-        this.updateInnerHTML(this.outputStatusId, tooltip);
+        postStatusMessage(tooltip);
       }
     };
 
@@ -835,12 +830,13 @@ export default class Overlay {
    * This will output plain text into the output Status box.
    * Additionally, this will output an info message to the console.
    * @param {string} text - The status text to display.
+   * @param {{quiet?: boolean}} [options] - See postStatusMessage
    * @since 0.58.4
    */
-  handleDisplayStatus(text) {
+  handleDisplayStatus(text, options = {}) {
     const consoleInfo = console.info; // Creates a copy of the console.info function
     consoleInfo(`${this.name}: ${text}`); // Outputs something like "ScriptName: text" as an info message to the console
-    this.updateInnerHTML(this.outputStatusId, `${this.statusLabel}: ${text}`, true); // Update output Status box
+    postStatusMessage(text, options);
   }
 
   /** Handles error display.
@@ -852,6 +848,6 @@ export default class Overlay {
   handleDisplayError(text) {
     const consoleError = console.error; // Creates a copy of the console.error function
     consoleError(`${this.name}: ${text}`); // Outputs something like "ScriptName: text" as an error message to the console
-    this.updateInnerHTML(this.outputStatusId, `${this.errorLabel}: ${text}`, true); // Update output Status box
+    postStatusMessage(text, { isError: true });
   }
 }

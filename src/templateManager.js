@@ -1,6 +1,7 @@
 ﻿import Template from "./Template";
 import { getTemplateMaskPoints } from './templateMaskPoints.js';
 import { profiler } from './profiler.js';
+import { runTask } from './statusBoard.js';
 import { numberToEncoded, cleanUpCanvas, rgbToMeta, sortByOptions, testCanvasSize, getCurrentColor, sleep, createBitmapPreservingPixels, consoleLog, consoleWarn, uint8ToBase64, base64ToUint8, TEMPLATE_BUFFER_GZIP_PREFIX, canCompressTemplateBuffers, compressTemplateBufferPayload, setDebugLoggingEnabled as setGlobalDebugLoggingEnabled } from "./utils";
 import { themeList, addTemplateCanvas, addTemplateFullCanvas, removeLayer, removeTemplateCanvasSources, addTemplateGpuCanvas, setGpuOverlayMask, getGpuOverlayStatus, ensureGpuOverlayLayer, forceRefreshTiles, coordsGeoCoordsToTileCoords, getMapBounds, getPixelPerWplacePixel, getMaxGpuTextureSize, doAfterMapFound, isMapTilerLoaded, bmCanvas, getMountedTemplateCanvasSourceIDs, setUsageLayersOpacity } from './utilsMaptiler.js';
 import {
@@ -439,6 +440,13 @@ export default class TemplateManager {
    * @since 0.65.77
    */
   async createTemplate(file, name, coords, options = {}) {
+    // suppressStatus: one of a batch, which reports itself as a single task.
+    if (options?.suppressStatus === true) return this.#buildTemplate(file, name, coords, options);
+    return runTask('status.task.create', { name }, () => this.#buildTemplate(file, name, coords, options), { delay: 0 });
+  }
+
+  /** The work behind createTemplate; same parameters. */
+  async #buildTemplate(file, name, coords, options = {}) {
     const deferPersist = options?.deferPersist === true;
     const deferListRebuild = options?.deferListRebuild === true;
     const deferOverlayRefresh = options?.deferOverlayRefresh === true;
@@ -446,10 +454,6 @@ export default class TemplateManager {
 
     // Creates the JSON object if it does not already exist
     if (!this.templatesJSON) {this.templatesJSON = await this.createJSON(); consoleLog(`Creating JSON...`);}
-
-    if (!suppressStatus) {
-      this.overlay.handleDisplayStatus(`Creating template at ${coords.join(', ')}...`);
-    }
 
     // Creates a new template instance
     const authorID = numberToEncoded(this.userID || 0, this.encodingBase);
@@ -1900,7 +1904,12 @@ export default class TemplateManager {
       state.pendingSortID = undefined;
       state.pendingOptions = null;
       try {
-        await profiler.measureAsync('createOverlayOnMap', () => this._createOverlayOnMapInternal(pending, pendingOptions));
+        await runTask(
+          'status.task.draw',
+          {},
+          () => profiler.measureAsync('createOverlayOnMap', () => this._createOverlayOnMapInternal(pending, pendingOptions)),
+          { delay: 600 }
+        );
         if (!pendingOptions?.tilePrefixes) {
           state.lastFullRebuildAt = getNowMs();
         } else {
@@ -2907,7 +2916,7 @@ export default class TemplateManager {
     // If the passed in JSON is a Blue Marble template object...
     if (json?.whoami == 'BlueMarble' || json?.whoami == 'RusMarble') {
       this.templatesJSON = json;
-      this.importPromise = this.#parseRusMarble(json)
+      this.importPromise = runTask('status.task.load', {}, () => this.#parseRusMarble(json))
         .catch((err) => {
           console.warn('Failed to import templates', err);
         });

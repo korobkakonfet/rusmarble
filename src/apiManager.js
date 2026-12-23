@@ -238,6 +238,9 @@ export default class ApiManager {
     if (container && countdownElement && countElement) {
       countdownElement.textContent = this.getFullRemainingTimeFormatted();
       countElement.textContent = `(${currentChargesStr} / ${maxChargesStr})`;
+      const gauge = document.getElementById('bm-charge-gauge');
+      const filled = `${(Math.min(1, Math.max(0, currentCharges / (maxCharges || 1))) * 100).toFixed(1)}%`;
+      if (gauge && gauge.style.getPropertyValue('--rm-charge') !== filled) gauge.style.setProperty('--rm-charge', filled);
     };
 
     const suspendContainer = document.getElementById('bm-user-suspend');
@@ -1942,6 +1945,7 @@ export default class ApiManager {
               this.onCoordsUpdated([...this.coordsTilePixel]);
             }
           } catch (_) {}
+          void this.onPixelOpened?.([...this.coordsTilePixel], Number(data['jsonData']?.['paintedBy']?.['id']) || 0)?.catch?.(() => {});
           break;
         
         case 'tiles':

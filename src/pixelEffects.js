@@ -1,11 +1,13 @@
 /** @file Per-user pixel-info effects: what plays when someone opens a pixel painted by a user.
  *
  * Configs live on the RusMarble backend (`/effects`). Everyone can read them; only the owner of a
- * wplace account can change theirs, proven by painting a pixel the server picks (see the backend's
- * `pixel_effects.py`). The wplace token is never involved. After verifying, the server hands out an
+ * wplace account can change theirs, proven by painting a pixel the server picks.
+ * The wplace token is never involved. After verifying, the server hands out an
  * edit key for that one user ID, kept in GM storage.
  * @since 0.87.108
  */
+
+import { normalizeReactions } from './mascotReactions.js';
 
 export const PIXEL_EFFECT_FLAGS = ['pulse', 'wave', 'confetti', 'fireworks', 'crown', 'border', 'clickExplode', 'sparkles'];
 
@@ -171,6 +173,8 @@ export const createPixelEffectsStore = ({ baseUrl, onUpdate }) => {
   let loadedAt = 0;
   let loading = null;
   let lastPayload = '';
+  /** Rules for the mascot (mascotReactions.js), sent along with the effects. */
+  let reactions = [];
 
   const refresh = () => {
     if (loading) return loading;
@@ -178,6 +182,8 @@ export const createPixelEffectsStore = ({ baseUrl, onUpdate }) => {
       .then(({ status, json }) => {
         if (status !== 200 || !json || typeof json.effects !== 'object') return;
         loadedAt = Date.now();
+        // A server from before the reactions sends none; an empty list switches them off.
+        if (Array.isArray(json['reactions'])) reactions = normalizeReactions(json['reactions']);
         const payload = JSON.stringify(json.effects);
         if (payload === lastPayload) return;
         lastPayload = payload;
@@ -198,6 +204,11 @@ export const createPixelEffectsStore = ({ baseUrl, onUpdate }) => {
   const getFor = (userId) => {
     if (Date.now() - loadedAt > EFFECTS_REFRESH_MS) void refresh();
     return remote.get(userId) || BUILT_IN_EFFECTS.get(userId) || null;
+  };
+
+  const getReactions = () => {
+    if (Date.now() - loadedAt > EFFECTS_REFRESH_MS) void refresh();
+    return reactions;
   };
 
   /** Lets the owner see a save immediately, without waiting for the next refresh. */
@@ -230,5 +241,5 @@ export const createPixelEffectsStore = ({ baseUrl, onUpdate }) => {
   /** Every config that can play: the server's plus the built-in ones. */
   const all = () => [...remote.values(), ...BUILT_IN_EFFECTS.values()];
 
-  return { refresh, getFor, all, setLocal, loadEditKey, saveEditKey, clearEditKey, api };
+  return { refresh, getFor, getReactions, all, setLocal, loadEditKey, saveEditKey, clearEditKey, api };
 };

@@ -1,4 +1,4 @@
-/** Rus Marble ↔ template bot (wplacetgbot) account and "Update in bot".
+/** Rus Marble ↔ template bot account and "Update in bot".
  *
  * The bot the remote templates are synced from serves the pixel editor's API at
  * `/wplacebot/api/editor/v1/`. A user signs in with a one-time code the bot gives them:
@@ -21,6 +21,9 @@ const KNOWN_ERRORS = new Set([
   'unauthorized', 'bad_code', 'banned', 'forbidden', 'not_found', 'conflict', 'empty',
   'starting', 'too_large', 'offline', 'off_palette', 'bad_position', 'bad_image',
   'bad_name', 'name_taken', 'too_many', 'composite', 'outdated',
+  // The RusMarble server, about streams
+  'stream_not_found', 'bad_stream_name', 'too_many_streams', 'stream_taken', 'stream_reserved',
+  'template_not_found', 'template_removed',
 ]);
 
 const gmStorageGet = async (key, fallback) => {
@@ -867,5 +870,6 @@ export const createBotAccount = ({
   return {
     openUpdateDialog, getSignedInUser, getCachedUser, signOut, onSessionChange,
     checkName, pushPosition, createTemplate, createAccountLine, createPositionSection,
+    api, errorText,
   };
 };

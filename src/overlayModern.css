@@ -1,0 +1,2186 @@
+/* The modern overlay layout (after 0.87.173).
+ *
+ * overlay.css holds the base rules and the colour-only themes. This file loads after it and has
+ * two parts:
+ *   1. the layout every theme shares: title bar, section cards, switches, segmented coordinates,
+ *      charge gauge. Keyed on `data-rm-modern`, which applyLayoutTheme() (main.js) sets for every
+ *      theme except "wplace": that one copies wplace's own controls.
+ *   2. the themes with a design of their own: glass, atlas, blocks, console.
+ *
+ * Shapes are `--bm-*` tokens declared on #bm-overlay, so the floating windows, which live outside
+ * it, receive them with the colours (applyOverlayVarsToFloatingElement). `!important` appears where
+ * the value being replaced is an inline style written by the overlay builder.
+ */
+
+#bm-overlay {
+  --bm-r-window: 18px;
+  --bm-r-card: 12px;
+  --bm-r-control: 8px;
+  --bm-r-check: 5px;
+  --bm-control-h: 28px;
+  --bm-card-bg: var(--bm-subtle-bg);
+  --bm-card-border: transparent;
+  --bm-field-bg: var(--bm-subtle-bg);
+  --bm-field-border: var(--bm-border);
+  --bm-quiet-bg: var(--bm-subtle-bg);
+  --bm-quiet-hover: var(--bm-border-strong);
+  --bm-switch-off: var(--bm-border-strong);
+  --bm-switch-on: var(--bm-btn-bg);
+  --bm-switch-knob: #ffffff;
+  --bm-on-check: var(--bm-btn-text);
+  --bm-gauge-on: var(--bm-accent);
+  --bm-gauge-off: var(--bm-border-strong);
+  --bm-link: var(--bm-accent-strong);
+  --bm-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --bm-font-title: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --bm-font-data: var(--bm-font);
+  /* The colour-only themes are slightly see-through: blur what shows, or the map's art muddles the text. */
+  --bm-glass-blur: 14px;
+}
+#bm-overlay[data-layout-theme="classic"]:not([data-wplace-theme="dark"]) {
+  --bm-drag-bg: radial-gradient(circle at 3px 3px, rgba(242, 193, 205, 0.6) 0 1.6px, transparent 1.6px);
+}
+
+/* ---- 1. Shared layout --------------------------------------------------------------------- */
+
+.rm-icon {
+  display: block;
+  width: 1.15em;
+  height: 1.15em;
+  flex: none;
+  pointer-events: none;
+}
+
+body[data-rm-modern] #bm-overlay {
+  border-radius: var(--bm-r-window);
+  font-size: 13px;
+  line-height: 1.4;
+  letter-spacing: 0;
+  --rm-progress-fill: color-mix(in srgb, var(--bm-btn-bg) 42%, transparent);
+  scrollbar-width: thin;
+  scrollbar-color: var(--bm-border-strong) transparent;
+}
+body[data-rm-modern]:not([data-rm-ui-font]) :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel), #bm-notification) {
+  font-family: var(--bm-font);
+}
+:where(body[data-rm-modern]:not([data-rm-ui-font])) :where(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) :where(button, input, select, textarea) {
+  font-family: inherit;
+}
+body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized) {
+  padding: 12px !important;
+}
+body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized):not(.bm-overlay-resized) {
+  width: min(324px, calc(100vw - 24px)) !important;
+  max-width: min(324px, calc(100vw - 24px)) !important;
+  max-height: calc(100dvh - 20px);
+  overflow-y: auto;
+}
+body[data-rm-modern] #bm-overlay hr {
+  display: none !important;
+}
+
+/* Title bar. The drag handle covers the whole bar; the logo stays clickable above it. */
+body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized) #bm-contain-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  margin: 0 0 10px !important;
+}
+body[data-rm-modern] #bm-overlay #bm-overlay-logo {
+  position: relative;
+  z-index: 1;
+  height: 32px;
+  width: auto;
+  margin: 0 !important;
+  border-radius: 9px;
+}
+body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized) #bm-overlay-title {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.012em;
+  white-space: nowrap;
+}
+/* A font the user picked can be wider than the theme's own: leave room for the grip. */
+body[data-rm-modern][data-rm-ui-font] #bm-overlay:not(.bm-overlay-minimized) #bm-overlay-title {
+  font-size: 15px;
+}
+body[data-rm-modern]:not([data-rm-ui-font]) #bm-overlay #bm-overlay-title {
+  font-family: var(--bm-font-title);
+}
+body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized) #bm-overlay-title small {
+  display: inline;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+@media (min-width: 641px) and (pointer: fine) {
+  body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized) #bm-bar-drag {
+    position: absolute;
+    inset: 0;
+    width: auto;
+    height: auto;
+    margin: 0 !important;
+    border: 0;
+    border-radius: var(--bm-r-control);
+    background: none;
+    box-shadow: none;
+  }
+  body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized) #bm-bar-drag::after {
+    content: '';
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    width: 30px;
+    height: 12px;
+    margin-top: -6px;
+    border-radius: 3px;
+    background: var(--bm-drag-bg);
+    background-repeat: var(--bm-drag-bg-repeat);
+    background-size: var(--bm-drag-bg-size);
+  }
+  body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized) #bm-overlay-title {
+    position: relative;
+    pointer-events: none;
+  }
+}
+
+/* Collapsed: a small tile with the logo and a grip above it. */
+body[data-rm-modern] #bm-overlay.bm-overlay-minimized {
+  width: 56px !important;
+  min-width: 56px !important;
+  max-width: 56px !important;
+  height: auto !important;
+  padding: 7px !important;
+  border-radius: 16px;
+}
+body[data-rm-modern] #bm-overlay.bm-overlay-minimized #bm-contain-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+body[data-rm-modern] #bm-overlay.bm-overlay-minimized #bm-bar-drag {
+  height: 12px;
+  margin: 0 0 6px !important;
+}
+
+/* Account summary: label on the left, figure on the right. */
+body[data-rm-modern] #bm-overlay #bm-contain-userinfo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  margin: 0;
+  color: var(--bm-muted);
+  font-size: 12.5px;
+}
+body[data-rm-modern] #bm-overlay #bm-contain-userinfo b {
+  color: var(--bm-fg);
+  font-weight: 650;
+}
+body[data-rm-modern] #bm-overlay :is(#bm-user-name-row, #bm-user-droplets-row, #bm-user-charges, #bm-user-suspend, #bm-user-suspend-reason) {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-height: 0;
+  margin: 0;
+}
+body[data-rm-modern] #bm-overlay :is(#bm-user-name-row, #bm-user-droplets-row, #bm-user-suspend-reason) > b,
+body[data-rm-modern] #bm-overlay :is(.bm-charge-countdown, .bm-suspend-countdown) {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+body[data-rm-modern] #bm-overlay .bm-charge-countdown {
+  font-size: 15px;
+}
+body[data-rm-modern] #bm-overlay .bm-charge-count {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+body[data-rm-modern] #bm-overlay #bm-user-nextlevel-row {
+  margin: 0;
+}
+/* The charge bank, drawn as a row of pixels that fills up (--rm-charge: apiManager.js). */
+#bm-charge-gauge {
+  display: none;
+}
+body[data-rm-modern] #bm-overlay #bm-charge-gauge {
+  display: block;
+  height: 8px;
+  margin: 1px 0 3px;
+  background: linear-gradient(90deg, var(--bm-gauge-on) var(--rm-charge, 0%), var(--bm-gauge-off) var(--rm-charge, 0%));
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 8px, transparent 8px 10px);
+  mask: repeating-linear-gradient(90deg, #000 0 8px, transparent 8px 10px);
+}
+
+body[data-rm-modern] #bm-overlay #bm-contain-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+body[data-rm-modern] #bm-overlay #bm-contain-actions > * {
+  flex: none;
+  margin-top: 0 !important;
+}
+
+/* Controls */
+body[data-rm-modern] #bm-overlay button,
+body[data-rm-modern] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--bm-control-h);
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: var(--bm-r-control);
+  box-shadow: var(--bm-glass-button-shadow);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.15;
+  cursor: pointer;
+}
+body[data-rm-modern] #bm-overlay button:disabled,
+body[data-rm-modern] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) button:disabled {
+  opacity: 0.5;
+  text-decoration: none;
+  cursor: default;
+}
+body[data-rm-modern] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) :is(button, a, summary, select, input, textarea):focus-visible {
+  outline: 2px solid var(--bm-accent);
+  outline-offset: 2px;
+}
+body[data-rm-modern] #bm-overlay summary:focus-visible {
+  outline-offset: -2px;
+}
+/* Everyday actions stay quiet; the theme's button colour marks the ones that do the main job. */
+body[data-rm-modern] #bm-overlay :is(.bm-help:not(#bm-button-teleport), #bm-button-colors-container button, #bm-button-sync-templates, .bm-setting-row button, #bm-chat-bans-btn),
+body[data-rm-modern] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) :is(.bm-text-template-window-actions button:not(:last-child), .bm-flag-template-window-preview-tools button, .bm-template-position-joystick-btn, .bm-template-position-actions button) {
+  background: var(--bm-quiet-bg);
+  color: var(--bm-fg);
+  border-color: var(--bm-field-border);
+}
+body[data-rm-modern] #bm-overlay :is(.bm-help:not(#bm-button-teleport), #bm-button-colors-container button, #bm-button-sync-templates, .bm-setting-row button, #bm-chat-bans-btn):hover,
+body[data-rm-modern] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) :is(.bm-text-template-window-actions button:not(:last-child), .bm-flag-template-window-preview-tools button, .bm-template-position-joystick-btn, .bm-template-position-actions button):hover:not(:disabled) {
+  background: var(--bm-quiet-hover);
+  color: var(--bm-fg);
+}
+body[data-rm-modern] #bm-overlay .bm-help,
+body[data-rm-modern] #bm-overlay #bm-button-sync-templates {
+  flex: none;
+  width: var(--bm-control-h);
+  height: var(--bm-control-h);
+  margin: 0;
+  padding: 0 !important;
+  font-size: 13px;
+}
+body[data-rm-modern] #bm-overlay .bm-help svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  transform: none;
+}
+body[data-rm-modern] #bm-overlay .bm-action-icon {
+  transform: none;
+}
+body[data-rm-modern] #bm-overlay #bm-button-distance.bm-distance-active {
+  background: var(--bm-btn-bg);
+  color: var(--bm-btn-text);
+}
+
+body[data-rm-modern] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea) {
+  height: var(--bm-control-h);
+  padding: 0 9px !important;
+  line-height: 1.4;
+  border: 1px solid var(--bm-field-border) !important;
+  border-radius: var(--bm-r-control) !important;
+  background-color: var(--bm-field-bg) !important;
+  color: var(--bm-fg);
+  box-shadow: none !important;
+  font-size: 12.5px !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body[data-rm-modern] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) textarea:not([type="hidden"]) {
+  height: auto;
+  padding: 7px 9px !important;
+}
+body[data-rm-modern] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) :is(input, textarea)::placeholder {
+  color: var(--bm-muted);
+  opacity: 0.8;
+}
+body[data-rm-modern] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]) {
+  text-overflow: ellipsis;
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 24px !important;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%) !important;
+  background-position: calc(100% - 14px) 52%, calc(100% - 10px) 52% !important;
+  background-size: 4px 4px !important;
+  background-repeat: no-repeat !important;
+  cursor: pointer;
+}
+body[data-rm-modern] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) :is(input[type="checkbox"], input[type="radio"], input[type="range"], progress) {
+  accent-color: var(--bm-btn-bg);
+}
+
+/* Coordinates: one segmented field between "take from map" and "go there". */
+body[data-rm-modern] #bm-overlay #bm-contain-coords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+}
+body[data-rm-modern] #bm-overlay #bm-contain-coords input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0 2px !important;
+  border-right-width: 0 !important;
+  border-radius: 0 !important;
+  text-align: center;
+  font-family: var(--bm-font-data);
+  font-variant-numeric: tabular-nums;
+}
+body[data-rm-modern] #bm-overlay #bm-contain-coords input[type="number"]:focus-visible {
+  outline-offset: -2px;
+}
+body[data-rm-modern] #bm-overlay #bm-button-coords {
+  margin-right: 6px;
+}
+body[data-rm-modern] #bm-overlay #bm-contain-coords #bm-input-tx {
+  border-radius: var(--bm-r-control) 0 0 var(--bm-r-control) !important;
+}
+body[data-rm-modern] #bm-overlay #bm-contain-coords #bm-input-py {
+  border-right-width: 1px !important;
+  border-radius: 0 var(--bm-r-control) var(--bm-r-control) 0 !important;
+}
+body[data-rm-modern] #bm-overlay #bm-button-teleport {
+  margin-left: 6px;
+}
+body[data-rm-modern] #bm-overlay #bm-distance-output {
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+body[data-rm-modern] #bm-overlay #bm-distance-output:empty {
+  display: none;
+}
+
+/* Section cards */
+body[data-rm-modern] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating)) {
+  padding: 0 10px !important;
+  border: 1px solid var(--bm-card-border) !important;
+  border-radius: var(--bm-r-card) !important;
+  background: var(--bm-card-bg);
+}
+body[data-rm-modern] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating))[open] {
+  padding-bottom: 10px !important;
+}
+body[data-rm-modern] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating)) > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  margin: 0 -10px;
+  padding: 0 11px;
+  border-radius: var(--bm-r-card);
+  font-size: 13px;
+  font-weight: 650;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+body[data-rm-modern] #bm-overlay summary::-webkit-details-marker {
+  display: none;
+}
+body[data-rm-modern] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating)) > summary::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: -3px 2px 0 auto;
+  border: solid currentColor;
+  border-width: 0 1.75px 1.75px 0;
+  opacity: 0.6;
+  transform: rotate(45deg);
+  transition: transform 0.18s ease;
+}
+body[data-rm-modern] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating)) > summary:hover::after {
+  opacity: 1;
+}
+body[data-rm-modern] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating))[open] > summary::after {
+  margin-top: 3px;
+  transform: rotate(225deg);
+}
+body[data-rm-modern] #bm-overlay #bm-contain-chat > summary.bm-chat-summary::after {
+  margin-left: 2px;
+}
+
+/* Settings */
+body[data-rm-modern] #bm-overlay #bm-user_setting-list {
+  max-height: min(300px, 40dvh) !important;
+  margin: 0 -4px !important;
+  padding: 0 4px;
+  gap: 0 !important;
+  white-space: normal;
+}
+body[data-rm-modern] #bm-overlay #bm-user_setting-list > * {
+  flex: none;
+}
+body[data-rm-modern] #bm-overlay #bm-user_setting-list > :is(label, .bm-setting-row) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px !important;
+  min-height: 34px;
+  margin: 0;
+  padding: 3px 0;
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+body[data-rm-modern] #bm-overlay #bm-user_setting-list > label:not(.bm-setting-row) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  cursor: pointer;
+}
+body[data-rm-modern] #bm-overlay #bm-user_setting-list > label > input[type="checkbox"] {
+  grid-column: 2;
+  grid-row: 1;
+}
+body[data-rm-modern] #bm-overlay #bm-user_setting-list > label > select {
+  grid-column: 1 / -1;
+}
+body[data-rm-modern] #bm-overlay #bm-user_setting-list .bm-setting-row > :is(select, button) {
+  flex: 1 1 11ch;
+}
+body[data-rm-modern] #bm-overlay #bm-user_setting-list input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bm-switch-off);
+  cursor: pointer;
+  transition: background 0.18s ease;
+}
+body[data-rm-modern] #bm-overlay #bm-user_setting-list input[type="checkbox"]::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bm-switch-knob);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transition: transform 0.18s ease;
+}
+body[data-rm-modern] #bm-overlay #bm-user_setting-list input[type="checkbox"]:checked {
+  background: var(--bm-switch-on);
+}
+body[data-rm-modern] #bm-overlay #bm-user_setting-list input[type="checkbox"]:checked::before {
+  transform: translateX(14px);
+}
+
+/* Colours and templates */
+body[data-rm-modern] #bm-overlay :is(#bm-colorfilter-list, #bm-templatefilter-list) {
+  gap: 2px !important;
+  margin: 0 -4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--bm-border-strong) transparent;
+}
+/* Every tick box and radio button, in the panel and in all of RusMarble's windows. The settings list
+ * turns its boxes into switches (above). wplace's look draws its own in game mode (overlay.css). */
+:is(body[data-rm-modern], :root:is(:not([data-game-ui]), [data-standard-ui]) > body[data-rm-layout-theme="wplace"]) :is(#bm-overlay, .rm-palette-dialog, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) input:is([type="checkbox"], [type="radio"]) {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  vertical-align: middle;
+  border: 1.5px solid var(--bm-muted);
+  border-radius: var(--bm-r-check, 4px);
+  background: transparent;
+  cursor: pointer;
+}
+:is(body[data-rm-modern], :root:is(:not([data-game-ui]), [data-standard-ui]) > body[data-rm-layout-theme="wplace"]) :is(#bm-overlay, .rm-palette-dialog, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) input:is([type="checkbox"], [type="radio"]):checked {
+  border-color: var(--rm-on-bg, var(--bm-btn-bg));
+  background: var(--rm-on-bg, var(--bm-btn-bg));
+}
+:is(body[data-rm-modern], :root:is(:not([data-game-ui]), [data-standard-ui]) > body[data-rm-layout-theme="wplace"]) :is(#bm-overlay, .rm-palette-dialog, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) input[type="checkbox"]:checked::before {
+  content: '';
+  display: block;
+  width: 5px;
+  height: 9px;
+  margin: 0.5px auto 0;
+  box-sizing: border-box;
+  border: solid var(--bm-on-check, var(--bm-btn-text));
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+:is(body[data-rm-modern], :root:is(:not([data-game-ui]), [data-standard-ui]) > body[data-rm-layout-theme="wplace"]) :is(#bm-overlay, .rm-palette-dialog, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) input[type="radio"] {
+  border-radius: 50%;
+}
+:is(body[data-rm-modern], :root:is(:not([data-game-ui]), [data-standard-ui]) > body[data-rm-layout-theme="wplace"]) :is(#bm-overlay, .rm-palette-dialog, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) input[type="radio"]:checked {
+  box-shadow: inset 0 0 0 3px var(--bm-on-check, var(--bm-btn-text));
+}
+:is(body[data-rm-modern], :root:is(:not([data-game-ui]), [data-standard-ui]) > body[data-rm-layout-theme="wplace"]) :is(#bm-overlay, .rm-palette-dialog, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) input:is([type="checkbox"], [type="radio"]):disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* These themes' buttons are nearly as dark as their panel, so whatever is "on" takes the light accent. */
+body:is([data-rm-layout-theme="black"], [data-rm-layout-theme="classic"], [data-rm-layout-theme="blue"], [data-rm-layout-theme="tricolor"])[data-rm-modern] :is(#bm-overlay, .rm-palette-dialog, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) {
+  --rm-on-bg: var(--bm-accent-strong);
+  --bm-on-check: #14161c;
+  --bm-switch-on: var(--rm-on-bg);
+}
+body:is([data-rm-layout-theme="black"], [data-rm-layout-theme="classic"], [data-rm-layout-theme="blue"], [data-rm-layout-theme="tricolor"])[data-rm-modern] #bm-overlay #bm-user_setting-list input[type="checkbox"]:checked::before {
+  background: var(--bm-on-check);
+}
+body[data-rm-modern] #bm-overlay #bm-color-sort-label {
+  margin: 0 0 6px !important;
+}
+body[data-rm-modern] #bm-overlay #bm-button-colors-container {
+  gap: 4px !important;
+  justify-content: flex-start;
+  margin: 0 0 8px !important;
+}
+body[data-rm-modern] #bm-overlay #bm-button-colors-container button {
+  flex: 1 1 auto;
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 550;
+}
+body[data-rm-modern] #bm-overlay #bm-colorfilter-list > div {
+  flex: none;
+  gap: 8px !important;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: var(--bm-r-control);
+}
+body[data-rm-modern] #bm-overlay #bm-colorfilter-list > div > div {
+  flex: none;
+  width: 18px !important;
+  height: 18px !important;
+  border-radius: min(4px, var(--bm-r-check));
+}
+body[data-rm-modern] #bm-overlay #bm-colorfilter-list > div > span {
+  font-variant-numeric: tabular-nums;
+}
+body[data-rm-modern] #bm-overlay #bm-contain-buttons-template {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 8px !important;
+}
+body[data-rm-modern] #bm-overlay #bm-template-create-mode {
+  flex: 1;
+  min-width: 0 !important;
+  margin: 0 !important;
+  border-color: transparent !important;
+  background-color: var(--bm-btn-bg) !important;
+  color: var(--bm-btn-text);
+  font-weight: 600;
+}
+body[data-rm-modern] #bm-overlay #bm-templatefilter-list details {
+  flex: none;
+  padding: 2px 6px !important;
+  border: 0 !important;
+  border-radius: var(--bm-r-control) !important;
+  background: none !important;
+}
+body[data-rm-modern] #bm-overlay #bm-templatefilter-list details > summary {
+  padding: 4px 0;
+  color: var(--bm-muted);
+}
+body[data-rm-modern] #bm-overlay #bm-templatefilter-list details > div {
+  padding: 0 !important;
+  gap: 2px !important;
+}
+body[data-rm-modern] #bm-overlay #bm-templatefilter-list div[data-sort-id] {
+  flex: none;
+  min-height: 30px;
+  padding: 2px 4px 2px 6px;
+  gap: 2px !important;
+  border-radius: var(--bm-r-control);
+}
+body[data-rm-modern] #bm-overlay #bm-templatefilter-list div[data-sort-id]:hover {
+  background: var(--bm-quiet-bg);
+}
+body[data-rm-modern] #bm-overlay #bm-templatefilter-list .bm-template-remote {
+  border-left: 0;
+}
+body[data-rm-modern] #bm-overlay #bm-templatefilter-list div[data-sort-id] > span:last-child {
+  order: 1;
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px 0 6px;
+  line-height: 1.3;
+}
+body[data-rm-modern] #bm-overlay #bm-templatefilter-list div[data-sort-id] > a {
+  order: 2;
+}
+body[data-rm-modern] #bm-overlay #bm-templatefilter-list div[data-sort-id] > .bm-delete-anchor {
+  order: 3;
+}
+body[data-rm-modern] #bm-overlay .bm-icon-link {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--bm-muted);
+}
+body[data-rm-modern] #bm-overlay .bm-icon-link:hover {
+  background: var(--bm-quiet-hover);
+  color: var(--bm-fg);
+}
+body[data-rm-modern] #bm-overlay .bm-icon-link svg {
+  width: 14px;
+  height: 14px;
+}
+body[data-rm-modern] #bm-overlay .bm-delete-confirm-yes {
+  color: var(--bm-danger);
+}
+body[data-rm-modern] #bm-overlay .bm-template-position-editing .bm-template-position-button {
+  color: var(--bm-accent-strong);
+}
+body[data-rm-modern] #bm-overlay .bm-remote-badge {
+  padding: 1px 5px;
+  margin-right: 5px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--bm-highlight-bg);
+  color: var(--bm-highlight-text);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+body[data-rm-modern] #bm-overlay .bm-template-count {
+  margin-left: 4px;
+  font-size: 11px;
+  opacity: 1;
+  white-space: nowrap;
+}
+
+/* Chat, status, footer */
+body[data-rm-modern] #bm-overlay #bm-chat-messages {
+  max-height: 180px !important;
+  padding: 8px !important;
+  border: 0 !important;
+  border-radius: var(--bm-r-control) !important;
+  background: var(--bm-field-bg);
+}
+body[data-rm-modern] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) .bm-chat-float-toggle.bm-chat-float-toggle {
+  min-height: 0;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+}
+body[data-rm-modern] #bm-overlay .bm-chat-delete {
+  min-height: 14px;
+  padding: 0;
+  font-size: 9px;
+  box-shadow: none;
+}
+body[data-rm-modern] #bm-overlay #bm-output-status {
+  margin: 0;
+}
+body[data-rm-modern] #bm-overlay #bm-contain-buttons-action {
+  gap: 10px;
+}
+body[data-rm-modern] #bm-overlay #bm-footer {
+  min-width: 0;
+  text-align: right;
+  line-height: 1.25;
+}
+body[data-rm-modern] #bm-overlay #bm-footer small {
+  font-size: 11px;
+}
+
+/* Theme picker */
+.bm-theme-picker-source {
+  display: none !important;
+}
+.bm-theme-picker {
+  flex: 1 0 100%;
+  display: grid;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.bm-theme-designs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+#rm-font-picker {
+  flex: 1 0 100%;
+  margin-bottom: 4px;
+}
+.bm-theme-palettes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+#bm-overlay .bm-theme-picker button.bm-theme-design {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: stretch;
+  gap: 4px;
+  height: auto;
+  min-width: 0;
+  padding: 4px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.2;
+  text-align: center;
+  white-space: normal;
+}
+#bm-overlay button.bm-theme-palette {
+  flex: 0 1 auto;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 8px 2px 5px;
+  font-size: 11px;
+  font-weight: 550;
+}
+#bm-overlay :is(.bm-theme-picker, #rm-font-picker) button[aria-pressed="true"] {
+  border-color: var(--bm-fg);
+  box-shadow: 0 0 0 1px var(--bm-fg);
+}
+.bm-theme-design .bm-theme-preview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  height: 38px;
+  padding: 5px;
+  border-radius: 6px;
+  background: var(--rm-preview-0);
+}
+.bm-theme-design .bm-theme-preview > i {
+  border-radius: 2px;
+  background: var(--rm-preview-1);
+}
+.bm-theme-design .bm-theme-preview > i:first-child {
+  grid-column: 1 / -1;
+  background: linear-gradient(90deg, var(--rm-preview-2) 55%, transparent 0) 0 50% / 100% 4px no-repeat, var(--rm-preview-1);
+}
+.bm-theme-design .bm-theme-preview > i:last-child {
+  background: var(--rm-preview-3);
+}
+.bm-theme-palette .bm-theme-preview {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid var(--bm-border-strong);
+  background: linear-gradient(135deg, var(--rm-preview-0) 50%, var(--rm-preview-1) 50%);
+}
+.bm-theme-palette[data-theme-value="custom"] .bm-theme-preview {
+  background: var(--rm-preview-0);
+}
+
+/* Floating windows */
+body[data-rm-modern] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) {
+  border-radius: var(--bm-r-window);
+  font-size: 13px;
+}
+body[data-rm-modern] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bm-border-strong) transparent;
+}
+body[data-rm-modern] #bm-contain-chat.bm-chat-floating {
+  padding: 0 10px 10px !important;
+  border-radius: var(--bm-r-window) !important;
+  color: var(--bm-fg);
+}
+body[data-rm-modern] :is(#bm-contain-chat.bm-chat-floating > summary, .bm-chat-bans-window-head, .bm-text-template-window-head) {
+  min-height: 42px;
+  padding: 0 8px 0 14px;
+  background: var(--bm-card-bg);
+  border-bottom: 1px solid var(--bm-border);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body[data-rm-modern] #bm-contain-chat.bm-chat-floating > summary {
+  margin: 0 -10px 10px;
+  background: var(--bm-panel-bg);
+  font-size: 14px;
+  font-weight: 700;
+}
+body[data-rm-modern] :is(.bm-chat-bans-window-title, .bm-text-template-window-title) {
+  font-size: 14px;
+  letter-spacing: 0;
+}
+body[data-rm-modern]:not([data-rm-ui-font]) :is(.bm-chat-bans-window-title, .bm-text-template-window-title) {
+  font-family: var(--bm-font-title);
+}
+body[data-rm-modern] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) :is(.bm-text-template-window-close, .bm-chat-bans-window-close) {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--bm-muted);
+  font-size: 13px;
+  box-shadow: none;
+}
+body[data-rm-modern] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) :is(.bm-text-template-window-close, .bm-chat-bans-window-close):hover {
+  background: var(--bm-quiet-hover);
+  color: var(--bm-fg);
+}
+body[data-rm-modern] .bm-text-template-window-body {
+  gap: 10px;
+  padding: 14px;
+}
+body[data-rm-modern] .bm-text-template-window-label {
+  font-size: 12px;
+}
+body[data-rm-modern] .bm-text-template-window-actions button {
+  min-height: 32px;
+}
+body[data-rm-modern] #bm-notification {
+  border-radius: 12px;
+  padding: 9px 34px 9px 14px;
+  font-size: 13px;
+}
+body[data-rm-modern] #bm-notification-close {
+  top: 8px;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  border-color: transparent;
+}
+
+/* Touch: overlay.css grows the tap targets; keep what this file re-sized in line with that. */
+@media (max-width: 640px), (pointer: coarse) {
+  #bm-overlay {
+    --bm-control-h: 40px;
+  }
+  body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized):not(.bm-overlay-resized) {
+    width: auto !important;
+    max-width: none !important;
+    max-height: 70dvh;
+  }
+  body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized) {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom)) !important;
+    border-radius: var(--bm-r-window) var(--bm-r-window) 0 0;
+  }
+  body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized) #bm-contain-header {
+    flex-wrap: wrap;
+  }
+  body[data-rm-modern] #bm-overlay:not(.bm-overlay-minimized) #bm-bar-drag {
+    flex: 1 0 100%;
+    margin: -4px 0 0 !important;
+  }
+  body[data-rm-modern] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea) {
+    font-size: 14px !important;
+  }
+  body[data-rm-modern] #bm-overlay #bm-contain-actions input:is([type="checkbox"], [type="radio"]) {
+    min-height: 0;
+  }
+  :is(body[data-rm-modern], :root:is(:not([data-game-ui]), [data-standard-ui]) > body[data-rm-layout-theme="wplace"]) :is(#bm-overlay, .rm-palette-dialog, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) input:is([type="checkbox"], [type="radio"]) {
+    width: 22px;
+    height: 22px;
+  }
+  :is(body[data-rm-modern], :root:is(:not([data-game-ui]), [data-standard-ui]) > body[data-rm-layout-theme="wplace"]) :is(#bm-overlay, .rm-palette-dialog, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) input[type="checkbox"]:checked::before {
+    margin-top: 3px;
+  }
+  body[data-rm-modern] #bm-overlay #bm-colorfilter-list > div {
+    min-height: 40px;
+  }
+  body[data-rm-modern] #bm-overlay .bm-icon-link {
+    width: 36px;
+    height: 36px;
+  }
+  body[data-rm-modern] #bm-overlay #bm-button-colors-container button,
+  #bm-overlay button.bm-theme-palette {
+    min-height: 36px;
+    min-width: 0;
+  }
+  body[data-rm-modern] #bm-overlay #bm-user_setting-list > :is(label, .bm-setting-row) {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body[data-rm-modern] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) :is(*, *::before, *::after) {
+    transition: none !important;
+  }
+}
+
+/* ---- 2. Designs --------------------------------------------------------------------------- */
+
+/* Floating Glass: no window at all. Each part is its own frosted island over the map. */
+#bm-overlay[data-layout-theme="glass"] {
+  --bm-bg: rgba(18, 31, 38, 0.74);
+  --bm-panel-bg: rgba(22, 36, 44, 0.96);
+  --bm-comment-bg: rgba(18, 31, 38, 0.86);
+  --bm-fg: #f0f7f8;
+  --bm-muted: #b4c8ce;
+  --bm-border: rgba(224, 244, 250, 0.14);
+  --bm-border-strong: rgba(224, 244, 250, 0.26);
+  --bm-subtle-bg: rgba(224, 244, 250, 0.09);
+  --bm-btn-bg: #f0f7f8;
+  --bm-btn-hover: #ffffff;
+  --bm-btn-active: #c9dce1;
+  --bm-btn-text: #12242c;
+  --bm-accent: #8fe0ff;
+  --bm-accent-strong: #c4eeff;
+  --bm-accent-soft: rgba(143, 224, 255, 0.5);
+  --bm-charge-time: #8fe0ff;
+  --bm-highlight-bg: rgba(143, 224, 255, 0.2);
+  --bm-highlight-border: rgba(143, 224, 255, 0.55);
+  --bm-highlight-text: #c4eeff;
+  --bm-highlight-text-border: rgba(196, 238, 255, 0.75);
+  --bm-warn: #ffc46b;
+  --bm-danger: #ff9c91;
+  --bm-icon: #f0f7f8;
+  --bm-chat-reply-bg: rgba(143, 224, 255, 0.12);
+  --bm-chat-reply-border: rgba(143, 224, 255, 0.7);
+  --bm-drag-bg: radial-gradient(circle at 3px 3px, rgba(224, 244, 250, 0.5) 0 1.4px, transparent 1.6px);
+  --bm-glass-blur: 22px;
+  --bm-glass-saturate: 165%;
+  --bm-glass-border: rgba(224, 244, 250, 0.18);
+  --bm-glass-shadow: 0 8px 24px rgba(6, 18, 24, 0.28);
+  --bm-glass-inner-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --bm-glass-button-shadow: none;
+  --bm-glass-button-shadow-hover: none;
+  --bm-glass-button-shadow-active: none;
+  --bm-font: Onest, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --bm-font-title: Unbounded, var(--bm-font);
+  --bm-r-window: 20px;
+  --bm-r-card: 18px;
+  --bm-r-control: 10px;
+  --bm-card-bg: var(--bm-bg);
+  --bm-switch-on: #59c3ea;
+}
+body[data-rm-layout-theme="glass"] #bm-overlay {
+  --rm-progress-fill: rgba(143, 224, 255, 0.24);
+}
+body[data-rm-layout-theme="glass"] #bm-overlay:not(.bm-overlay-minimized) {
+  padding: 0 !important;
+  border-color: transparent;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  scrollbar-width: none;
+}
+body[data-rm-layout-theme="glass"] #bm-overlay:not(.bm-overlay-minimized) :is(#bm-contain-header, #bm-contain-userinfo, #bm-contain-coords, #bm-contain-buttons-action, #bm-output-status, :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating))) {
+  border: 1px solid var(--bm-glass-border) !important;
+  border-radius: var(--bm-r-card) !important;
+  background: var(--bm-bg) !important;
+  box-shadow: var(--bm-glass-inner-shadow) !important;
+  backdrop-filter: blur(var(--bm-glass-blur)) saturate(var(--bm-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--bm-glass-blur)) saturate(var(--bm-glass-saturate));
+}
+body[data-rm-layout-theme="glass"] #bm-overlay:not(.bm-overlay-minimized) #bm-contain-header {
+  width: 100%;
+  padding: 6px 10px 6px 8px;
+  margin-bottom: 6px !important;
+}
+body[data-rm-layout-theme="glass"] #bm-overlay #bm-contain-userinfo {
+  padding: 10px 12px;
+}
+body[data-rm-layout-theme="glass"] #bm-overlay #bm-contain-actions {
+  gap: 6px;
+  margin-top: 6px;
+}
+body[data-rm-layout-theme="glass"] #bm-overlay :is(#bm-contain-coords, #bm-contain-buttons-action) {
+  padding: 7px;
+}
+body[data-rm-layout-theme="glass"] #bm-overlay #bm-contain-buttons-action {
+  padding-right: 12px;
+}
+body[data-rm-layout-theme="glass"] #bm-overlay::before {
+  content: none;
+}
+
+/* Open dropdowns. The browser paints the list itself: tell it the theme is dark and give the rows a
+ * solid fill, since anything see-through is blended over its own white. */
+body[data-rm-layout-theme="glass"] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]) {
+  color-scheme: dark;
+  --rm-list-bg: rgba(18, 31, 38, 0.86);
+  --rm-list-border: 1px solid rgba(224, 244, 250, 0.22);
+  --rm-list-radius: 14px;
+  --rm-list-on: rgba(143, 224, 255, 0.24);
+  --rm-list-on-fg: #c4eeff;
+}
+body[data-rm-layout-theme="glass"] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]) option {
+  background-color: #16242c;
+  color: #f0f7f8;
+}
+/* Browsers that let the list be styled show it in the theme's own colours, in every theme. Touch
+ * screens keep the system picker. */
+@supports (appearance: base-select) {
+  @media (min-width: 641px) and (pointer: fine) {
+    body[data-rm-layout-theme] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]),
+    body[data-rm-layout-theme] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple])::picker(select) {
+      appearance: base-select;
+    }
+    body[data-rm-layout-theme] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]) {
+      display: block;
+      align-content: center;
+      min-height: 0;
+      overflow: clip;
+      overflow-clip-margin: content-box;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    /* wplace's look keeps the browser's own arrow. */
+    body[data-rm-layout-theme="wplace"] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]) {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    body[data-rm-layout-theme="wplace"] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple])::picker-icon {
+      flex: none;
+      margin-left: 6px;
+      font-size: 0.7em;
+    }
+    body[data-rm-modern] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple])::picker-icon {
+      display: none;
+    }
+    body[data-rm-layout-theme] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple])::picker(select) {
+      box-sizing: border-box;
+      min-width: anchor-size(width);
+      max-width: min(340px, 90vw);
+      max-height: min(320px, 60vh);
+      margin: 5px 0;
+      padding: 5px;
+      border: var(--rm-list-border, 1px solid var(--bm-border-strong));
+      border-radius: var(--rm-list-radius, min(14px, calc(var(--bm-r-control, 8px) + 4px)));
+      background: var(--rm-list-bg, var(--bm-panel-bg));
+      color: var(--bm-fg);
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35);
+      backdrop-filter: blur(22px) saturate(165%);
+      scrollbar-width: thin;
+      scrollbar-color: var(--bm-border-strong) transparent;
+    }
+    body[data-rm-layout-theme] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]) option {
+      min-height: 30px;
+      padding: 5px 10px;
+      border-radius: min(9px, var(--bm-r-control, 8px));
+      background: transparent;
+      color: var(--bm-fg);
+      font-size: 12.5px;
+      font-weight: 500;
+      white-space: normal;
+      cursor: pointer;
+    }
+    body[data-rm-layout-theme] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]) option::checkmark {
+      display: none;
+    }
+    body[data-rm-layout-theme] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]) option:is(:hover, :focus-visible) {
+      outline: none;
+      background: color-mix(in srgb, var(--bm-fg) 13%, transparent);
+    }
+    body[data-rm-layout-theme] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]) option:checked {
+      background: var(--rm-list-on, var(--bm-btn-bg));
+      color: var(--rm-list-on-fg, var(--bm-btn-text));
+      font-weight: 650;
+    }
+    body[data-rm-layout-theme] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) select:not([multiple]) option:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+  }
+}
+
+/* Survey Map: a printed map sheet. The frame is a map's graduated border, the title bar its cover
+ * band, and the account rows are set like a legend with dot leaders. */
+#bm-overlay[data-layout-theme="atlas"] {
+  --bm-glass-blur: 0px;
+  --bm-bg: #f7fafb;
+  --bm-panel-bg: #f7fafb;
+  --bm-comment-bg: #f7fafb;
+  --bm-fg: #14323b;
+  --bm-muted: #4d6871;
+  --bm-border: #bfd3da;
+  --bm-border-strong: #8fabb5;
+  --bm-subtle-bg: #e4f0f4;
+  --bm-btn-bg: #c2185b;
+  --bm-btn-hover: #a8124c;
+  --bm-btn-active: #8c0d3e;
+  --bm-btn-text: #ffffff;
+  --bm-accent: #c2185b;
+  --bm-accent-strong: #a8124c;
+  --bm-accent-soft: rgba(194, 24, 91, 0.45);
+  --bm-charge-time: #14323b;
+  --bm-highlight-bg: #f9dde8;
+  --bm-highlight-border: #d98aab;
+  --bm-highlight-text: #8c0d3e;
+  --bm-highlight-text-border: #d98aab;
+  --bm-warn: #9a5b00;
+  --bm-danger: #b3261e;
+  --bm-icon: #14323b;
+  --bm-chat-reply-bg: #e4f0f4;
+  --bm-chat-reply-border: #c2185b;
+  --bm-drag-bg: linear-gradient(90deg, #14323b 0 50%, #ffffff 50% 100%);
+  --bm-drag-bg-repeat: repeat;
+  --bm-drag-bg-size: 10px 6px;
+  --bm-glass-border: #14323b;
+  --bm-glass-shadow: 0 6px 20px rgba(20, 50, 59, 0.24);
+  --bm-glass-button-shadow: none;
+  --bm-glass-button-shadow-hover: none;
+  --bm-glass-button-shadow-active: none;
+  --bm-r-window: 0px;
+  --bm-r-card: 0px;
+  --bm-r-control: 2px;
+  --bm-r-check: 2px;
+  --bm-card-bg: transparent;
+  --bm-field-bg: #ffffff;
+  --bm-field-border: #8fabb5;
+  --bm-quiet-bg: #e4f0f4;
+  --bm-quiet-hover: #cfe2e9;
+  --bm-gauge-on: #c2185b;
+  --bm-gauge-off: #cfe2e9;
+  --bm-font: Commissioner, Candara, "Gill Sans", "Gill Sans MT", "Segoe UI", system-ui, sans-serif;
+  --bm-font-title: var(--bm-font);
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay {
+  --rm-progress-fill: #cfe2e9;
+}
+/* The graduated border, as backgrounds so it stays put while the content scrolls. */
+body[data-rm-layout-theme="atlas"] :is(#bm-overlay, :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel)) {
+  border: 7px solid transparent !important;
+  background:
+    linear-gradient(var(--bm-bg), var(--bm-bg)) padding-box,
+    repeating-linear-gradient(90deg, #14323b 0 18px, #ffffff 18px 36px) top / 100% 5px no-repeat border-box,
+    repeating-linear-gradient(90deg, #ffffff 0 18px, #14323b 18px 36px) bottom / 100% 5px no-repeat border-box,
+    repeating-linear-gradient(180deg, #14323b 0 18px, #ffffff 18px 36px) left / 5px 100% no-repeat border-box,
+    repeating-linear-gradient(180deg, #ffffff 0 18px, #14323b 18px 36px) right / 5px 100% no-repeat border-box,
+    linear-gradient(var(--bm-bg), var(--bm-bg)) border-box;
+  outline: 1px solid #14323b;
+  font-size: 14px;
+  font-variant-numeric: lining-nums;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay:not(.bm-overlay-minimized) #bm-contain-header {
+  margin: -12px -12px 10px !important;
+  padding: 7px 12px;
+  background: #c2185b;
+  color: #ffffff;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay #bm-bar-drag::after {
+  right: 12px !important;
+  border: 1px solid #14323b;
+  border-radius: 0 !important;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay #bm-overlay-title small {
+  color: #ffe3ee;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay:not(.bm-overlay-minimized) #bm-overlay-title {
+  font-size: 17.5px;
+  letter-spacing: 0;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay #bm-contain-userinfo {
+  font-size: 13.5px;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay :is(#bm-user-name-row, #bm-user-droplets-row) > b {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: baseline;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay :is(#bm-user-name-row, #bm-user-droplets-row) > b::before {
+  content: '';
+  flex: 1;
+  border-bottom: 2px dotted var(--bm-border-strong);
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay :is(.bm-charge-countdown, .bm-charge-count, #bm-colorfilter-list, .bm-template-count, #bm-contain-coords input) {
+  font-variant-numeric: lining-nums tabular-nums;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay #bm-contain-actions {
+  gap: 0;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay #bm-contain-actions > :is(#bm-output-status, #bm-contain-buttons-action) {
+  margin-top: 10px !important;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay #bm-contain-coords {
+  margin-bottom: 10px;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating)) {
+  padding: 0 !important;
+  border: 0 !important;
+  border-top: 1px solid var(--bm-border-strong) !important;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating)) > summary {
+  margin: 0;
+  padding: 0 4px 0 0;
+  font-size: 15px;
+}
+body[data-rm-layout-theme="atlas"] #bm-overlay :is(#bm-colorfilter-list, #bm-templatefilter-list) {
+  margin: 0;
+}
+body[data-rm-layout-theme="atlas"] :is(#bm-contain-chat.bm-chat-floating > summary, .bm-chat-bans-window-head, .bm-text-template-window-head) {
+  background: #c2185b;
+  color: #ffffff;
+  border-bottom: 0;
+}
+body[data-rm-layout-theme="atlas"] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) :is(.bm-text-template-window-close, .bm-chat-bans-window-close),
+body[data-rm-layout-theme="atlas"] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) > summary .bm-chat-float-toggle.bm-chat-float-toggle {
+  color: #ffffff;
+}
+body[data-rm-layout-theme="atlas"] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) :is(.bm-text-template-window-close, .bm-chat-bans-window-close):hover {
+  background: #8c0d3e;
+  color: #ffffff;
+}
+body[data-rm-layout-theme="atlas"] #bm-notification {
+  border-radius: 0;
+}
+
+/* Color Blocks: every section is a solid swatch. The panel is the palette. */
+#bm-overlay[data-layout-theme="blocks"] {
+  --bm-glass-blur: 0px;
+  --bm-bg: #fffdf7;
+  --bm-panel-bg: #fffdf7;
+  --bm-comment-bg: #fffdf7;
+  --bm-fg: #17131c;
+  --bm-muted: #46404d;
+  --bm-border: rgba(23, 19, 28, 0.16);
+  --bm-border-strong: rgba(23, 19, 28, 0.34);
+  --bm-subtle-bg: rgba(23, 19, 28, 0.08);
+  --bm-btn-bg: #17131c;
+  --bm-btn-hover: #3a3344;
+  --bm-btn-active: #000000;
+  --bm-btn-text: #ffffff;
+  --bm-accent: #17131c;
+  --bm-accent-strong: #17131c;
+  --bm-accent-soft: rgba(23, 19, 28, 0.5);
+  --bm-charge-time: #17131c;
+  --bm-highlight-bg: rgba(255, 255, 255, 0.6);
+  --bm-highlight-border: rgba(23, 19, 28, 0.5);
+  --bm-highlight-text: #17131c;
+  --bm-highlight-text-border: rgba(23, 19, 28, 0.6);
+  --bm-warn: #7a3b00;
+  --bm-danger: #a3121f;
+  --bm-icon: #17131c;
+  --bm-chat-reply-bg: rgba(255, 255, 255, 0.5);
+  --bm-chat-reply-border: #17131c;
+  --bm-drag-bg: radial-gradient(circle at 4px 4px, #17131c 0 1.9px, transparent 2.1px);
+  --bm-drag-bg-size: 7px 6px;
+  --bm-glass-border: transparent;
+  --bm-glass-shadow: 0 10px 30px rgba(23, 19, 28, 0.3);
+  --bm-glass-button-shadow: none;
+  --bm-glass-button-shadow-hover: none;
+  --bm-glass-button-shadow-active: none;
+  --bm-r-window: 24px;
+  --bm-r-card: 20px;
+  --bm-r-control: 14px;
+  --bm-r-check: 8px;
+  --bm-control-h: 30px;
+  --bm-field-bg: rgba(255, 255, 255, 0.62);
+  --bm-field-border: transparent;
+  --bm-quiet-bg: rgba(255, 255, 255, 0.5);
+  --bm-quiet-hover: rgba(255, 255, 255, 0.9);
+  --bm-gauge-on: #17131c;
+  --bm-gauge-off: rgba(23, 19, 28, 0.18);
+  --bm-font: Rubik, ui-rounded, "SF Pro Rounded", "Segoe UI", system-ui, sans-serif;
+  --bm-font-title: Unbounded, "Arial Black", ui-rounded, system-ui, sans-serif;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay {
+  --rm-progress-fill: rgba(255, 255, 255, 0.62);
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay:not(.bm-overlay-minimized) {
+  padding: 4px !important;
+  scrollbar-width: none;
+  border: 0;
+  background: #17131c;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay.bm-overlay-minimized {
+  background: #ff6a4d;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay:not(.bm-overlay-minimized) #bm-contain-header {
+  margin-bottom: 3px !important;
+  padding: 11px 14px;
+  border-radius: 20px;
+  background: #ff6a4d;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay:not(.bm-overlay-minimized) #bm-overlay-title {
+  font-size: 17.5px;
+  font-weight: 850;
+  letter-spacing: -0.03em;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay #bm-overlay-title small {
+  color: #17131c;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay #bm-contain-userinfo {
+  padding: 13px 14px;
+  border-radius: 20px;
+  background: #ffd84a;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay .bm-charge-countdown {
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay #bm-charge-gauge {
+  height: 12px;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay #bm-contain-actions {
+  gap: 3px;
+  margin-top: 3px;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay #bm-contain-coords {
+  padding: 9px;
+  border-radius: 20px;
+  background: #fffdf7;
+  --bm-field-bg: rgba(23, 19, 28, 0.08);
+  --bm-quiet-bg: rgba(23, 19, 28, 0.08);
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating)) {
+  padding: 0 12px !important;
+  border: 0 !important;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating))[open] {
+  padding-bottom: 12px !important;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay :is(#bm-checkbox-container, #bm-contain-colorfilter, #bm-contain-templatefilter, #bm-contain-chat:not(.bm-chat-floating)) > summary {
+  min-height: 42px;
+  margin: 0 -12px;
+  padding: 0 15px;
+  font-size: 15px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay #bm-contain-actions > #bm-checkbox-container {
+  background: #c9b8ff;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay #bm-contain-actions > #bm-contain-colorfilter {
+  background: #8ce3ae;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay #bm-contain-actions > #bm-contain-templatefilter {
+  background: #8cc8ff;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay #bm-contain-actions > #bm-contain-chat:not(.bm-chat-floating) {
+  background: #ffb3d4;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay :is(#bm-output-status, #bm-contain-buttons-action) {
+  --bm-fg: #ffffff;
+  --bm-muted: #cfc8d8;
+  --bm-quiet-bg: rgba(255, 255, 255, 0.12);
+  --bm-quiet-hover: rgba(255, 255, 255, 0.28);
+  --bm-field-bg: transparent;
+}
+body[data-rm-layout-theme="blocks"] #bm-overlay #bm-contain-buttons-action {
+  padding: 2px 12px 8px 8px;
+}
+body[data-rm-layout-theme="blocks"] :is(#bm-contain-chat.bm-chat-floating > summary, .bm-chat-bans-window-head, .bm-text-template-window-head) {
+  min-height: 48px;
+  padding-left: 18px;
+  background: #ffd84a;
+  border-bottom: 0;
+}
+body[data-rm-layout-theme="blocks"] :is(.bm-chat-bans-window-title, .bm-text-template-window-title) {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+}
+/* Windows carry the overlay's tokens inline, hence !important. */
+body[data-rm-layout-theme="blocks"] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) {
+  --bm-field-bg: rgba(23, 19, 28, 0.08) !important;
+  --bm-quiet-bg: rgba(23, 19, 28, 0.08) !important;
+  --bm-quiet-hover: rgba(23, 19, 28, 0.18) !important;
+}
+body[data-rm-layout-theme="blocks"] #bm-notification {
+  border-radius: 18px;
+  font-weight: 600;
+}
+
+/* Console: a piece of studio hardware. Account and status are one kind of LCD, buttons are keycaps
+ * that travel, the grip is a speaker grille. */
+#bm-overlay[data-layout-theme="console"] {
+  --bm-glass-blur: 0px;
+  --bm-bg: #2b2d31;
+  --bm-panel-bg: #2b2d31;
+  --bm-comment-bg: #2b2d31;
+  --bm-fg: #f0f0ec;
+  --bm-muted: #b3b5b8;
+  --bm-border: #43464c;
+  --bm-border-strong: #5b5f66;
+  --bm-subtle-bg: #222427;
+  --bm-btn-bg: #ff6b2c;
+  --bm-btn-hover: #ff7f47;
+  --bm-btn-active: #e95a1d;
+  --bm-btn-text: #22120a;
+  --bm-accent: #ff8a57;
+  --bm-accent-strong: #ffb08c;
+  --bm-accent-soft: rgba(255, 138, 87, 0.5);
+  --bm-charge-time: #1c261b;
+  --bm-highlight-bg: rgba(255, 107, 44, 0.22);
+  --bm-highlight-border: rgba(255, 138, 87, 0.6);
+  --bm-highlight-text: #ffc3a6;
+  --bm-highlight-text-border: rgba(255, 176, 140, 0.75);
+  --bm-warn: #ffc15e;
+  --bm-danger: #ff9183;
+  --bm-icon: #f0f0ec;
+  --bm-chat-reply-bg: #222427;
+  --bm-chat-reply-border: #ff8a57;
+  --bm-drag-bg: radial-gradient(circle at 3px 3px, #131416 0 1.7px, transparent 1.9px);
+  --bm-drag-bg-size: 6px 6px;
+  --bm-glass-border: #17181a;
+  --bm-glass-shadow: 0 14px 32px rgba(0, 0, 0, 0.42);
+  --bm-glass-inner-shadow: inset 0 1px 0 #54575e, inset 0 -3px 0 #1e2023;
+  --bm-glass-button-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 0 #131416;
+  --bm-glass-button-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 2px 0 #131416;
+  --bm-glass-button-shadow-active: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  --bm-r-window: 14px;
+  --bm-r-card: 8px;
+  --bm-r-control: 5px;
+  --bm-r-check: 3px;
+  --bm-card-bg: #34373c;
+  --bm-card-border: #222427;
+  --bm-field-bg: #1b1d1f;
+  --bm-field-border: #131416;
+  --bm-quiet-bg: #4a4e55;
+  --bm-quiet-hover: #585d65;
+  --bm-switch-off: #131416;
+  --bm-switch-knob: #d9dad7;
+  --bm-gauge-on: #1c261b;
+  --bm-gauge-off: rgba(28, 38, 27, 0.16);
+  --bm-font: Tektur, Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
+  --bm-font-title: var(--bm-font);
+  --bm-font-data: "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, Menlo, monospace;
+}
+body[data-rm-layout-theme="console"] #bm-overlay {
+  --rm-progress-fill: rgba(255, 107, 44, 0.3);
+}
+body[data-rm-layout-theme="console"] #bm-overlay #bm-overlay-title {
+  font-weight: 600;
+}
+body[data-rm-layout-theme="console"] #bm-overlay #bm-contain-userinfo,
+body[data-rm-layout-theme="console"] #bm-overlay #bm-output-status {
+  --bm-fg: #1c261b;
+  --bm-muted: #3b4a39;
+  border: 1px solid #131416 !important;
+  border-radius: 6px !important;
+  background: #b7c7b0 !important;
+  box-shadow: inset 0 3px 6px rgba(28, 38, 27, 0.38), 0 1px 0 #54575e !important;
+  color: #3b4a39;
+}
+body[data-rm-layout-theme="console"]:not([data-rm-ui-font]) #bm-overlay :is(#bm-contain-userinfo, #bm-output-status) {
+  font-family: var(--bm-font-data);
+}
+body[data-rm-layout-theme="console"] #bm-overlay #bm-contain-userinfo {
+  padding: 10px 11px;
+  font-size: 11px;
+  letter-spacing: -0.02em;
+}
+body[data-rm-layout-theme="console"] #bm-overlay #bm-output-status {
+  font-size: 11.5px !important;
+}
+body[data-rm-layout-theme="console"] #bm-overlay .bm-charge-countdown {
+  font-size: 17px;
+  line-height: 1.1;
+}
+body[data-rm-layout-theme="console"] #bm-overlay :is(#bm-user-suspend, #bm-user-suspend-reason, .bm-suspend-countdown) {
+  color: #7c1408;
+}
+body[data-rm-layout-theme="console"] #bm-overlay button:active:not(:disabled),
+body[data-rm-layout-theme="console"] :is(#bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick, .bm-archive-panel) button:active:not(:disabled) {
+  transform: translateY(2px);
+}
+body[data-rm-layout-theme="console"] #bm-overlay #bm-user_setting-list input[type="checkbox"],
+body[data-rm-layout-theme="console"] #bm-overlay #bm-user_setting-list input[type="checkbox"]::before {
+  border-radius: 4px;
+}
+body[data-rm-layout-theme="console"] #bm-overlay #bm-user_setting-list input[type="checkbox"]::before {
+  border-radius: 2.5px;
+}
+body[data-rm-layout-theme="console"] #bm-notification {
+  border-radius: 6px;
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  body[data-rm-layout-theme="glass"] #bm-overlay:not(.bm-overlay-minimized) {
+    padding: 0 8px calc(8px + env(safe-area-inset-bottom)) !important;
+  }
+}
+
+#bm-notification-container[data-layout-theme="glass"] {
+  --bm-notify-bg: rgba(18, 31, 38, 0.94);
+  --bm-notify-fg: #f0f7f8;
+  --bm-notify-muted: #b4c8ce;
+  --bm-notify-border: rgba(224, 244, 250, 0.2);
+}
+#bm-notification-container[data-layout-theme="atlas"] {
+  --bm-notify-bg: #f7fafb;
+  --bm-notify-fg: #14323b;
+  --bm-notify-muted: #4d6871;
+  --bm-notify-border: #14323b;
+}
+#bm-notification-container[data-layout-theme="blocks"] {
+  --bm-notify-bg: #ffd84a;
+  --bm-notify-fg: #17131c;
+  --bm-notify-muted: #46404d;
+  --bm-notify-border: #17131c;
+}
+#bm-notification-container[data-layout-theme="console"] {
+  --bm-notify-bg: #b7c7b0;
+  --bm-notify-fg: #1c261b;
+  --bm-notify-muted: #3b4a39;
+  --bm-notify-border: #131416;
+}
+
+/* Paired fields line up at the top even when only one of them has something under it. */
+body[data-rm-modern] :is(#bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window) .bm-text-template-window-control {
+  align-content: start;
+}
+
+/* Big charge banks (20,000 and a three-digit hour count) need more than one line in some themes: the count
+ * then drops under the timer instead of leaving the window. */
+#bm-overlay #bm-user-charges {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+body[data-rm-modern] #bm-overlay #bm-user-charges {
+  justify-content: flex-end;
+}
+
+/* wplace's own look has no shared layout (part 1), but its settings list needs the same room: tall
+ * enough to use without stretching the window, with rows that wrap instead of running off the side. */
+body[data-rm-layout-theme="wplace"] #bm-overlay #bm-user_setting-list {
+  max-height: min(340px, 42dvh) !important;
+  white-space: normal !important;
+}
+body[data-rm-layout-theme="wplace"] #bm-overlay #bm-user_setting-list > * {
+  flex: none;
+  min-width: 0;
+}
+body[data-rm-layout-theme="wplace"] #bm-overlay #bm-user_setting-list > label > input[type="checkbox"] {
+  margin-right: 0.5ch;
+}
+/* "Create template" and the sync button share a line; the count sits on the button's corner. */
+body[data-rm-layout-theme="wplace"] #bm-overlay #bm-contain-buttons-template {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 6px 6px 0;
+}
+body[data-rm-layout-theme="wplace"] #bm-overlay #bm-template-create-mode {
+  flex: 1;
+  min-width: 0 !important;
+  margin: 0 !important;
+}
+body[data-rm-layout-theme="wplace"] #bm-overlay #bm-button-sync-templates {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+}
+body[data-rm-layout-theme="wplace"] #bm-overlay #bm-sync-templates-badge {
+  top: -7px;
+  right: -7px;
+  height: 14px;
+  min-width: 14px;
+  padding: 0 3px;
+  font-size: 9px;
+  background: var(--bm-panel-bg);
+}
+body[data-rm-layout-theme="wplace"] #bm-overlay #bm-user_setting-list > .bm-setting-row {
+  flex-wrap: wrap;
+}
+
+/* Settings: search box and groups (settingsGroups.js) */
+body #bm-overlay input#rm-settings-search {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 4px 0 6px;
+}
+body[data-rm-layout-theme="wplace"] #bm-overlay input#rm-settings-search {
+  padding: 3px 8px;
+  border: 1px solid var(--bm-border-strong);
+  border-radius: 8px;
+  background: var(--bm-subtle-bg);
+  color: var(--bm-fg);
+  font-size: 13px;
+}
+body #bm-overlay #bm-user_setting-list > .rm-setting-group {
+  flex: none;
+  margin-top: 10px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--bm-border-strong);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+body #bm-overlay #bm-user_setting-list > .rm-setting-group:first-child {
+  margin-top: 0;
+}
+body #bm-overlay #bm-user_setting-list > .rm-setting-filtered {
+  display: none !important;
+}
+#rm-settings-empty {
+  padding: 4px 0;
+  color: var(--bm-muted);
+  font-size: 12px;
+}
+
+/* Sizes only the element itself reads. Inherited, as custom properties are by default, every step of
+ * stretching the window would restyle everything in it. */
+@property --bm-overlay-width { syntax: "*"; inherits: false; }
+@property --bm-overlay-height { syntax: "*"; inherits: false; }
+@property --rm-row-height { syntax: "*"; inherits: false; }
+@property --rm-list-height { syntax: "*"; inherits: false; }
+
+/* The template list is rebuilt on every progress update: rows scrolled out of sight cost nothing then. Not in
+ * a stretched window, which shares its height out by what the rows really need, and not for a row in
+ * use, whose delete question and focus ring reach past its edge. */
+#bm-overlay:not(.bm-overlay-resized) #bm-templatefilter-list [data-sort-id]:not(.bm-template-row-danger, :focus-within) {
+  content-visibility: auto;
+  contain-intrinsic-height: auto var(--rm-row-height, 30px);
+}
+/* Unlaid rows have nothing to stop the column from squashing them. The browser's scroll anchoring would
+ * hold on to a row that a refresh has just replaced. */
+#bm-templatefilter-list [data-sort-id] {
+  flex: none;
+}
+#bm-templatefilter-list {
+  overflow-anchor: none;
+}
+
+/* Extra height a stretched window hands to these two lists (fitOverlayListsToHeight in main.js). */
+body #bm-overlay #bm-user_setting-list[style*="--rm-list-height"],
+body #bm-overlay #bm-chat-messages[style*="--rm-list-height"] {
+  max-height: var(--rm-list-height) !important;
+}
+
+/* ---- Status box (statusBoard.js) ----------------------------------------------------------------
+ * Every theme, "wplace" included. Only opacity and transform are animated, so it stays cheap over
+ * the map; a hidden or minimised window animates nothing. */
+#bm-overlay #bm-output-status.rm-status {
+  box-sizing: border-box;
+  display: flex;
+  align-items: safe center;
+  gap: 8px;
+  height: auto;
+  min-height: 72px;
+  max-height: 136px;
+  padding: 5px 10px 5px 5px !important;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  border-radius: var(--bm-r-control);
+  font-size: 12px !important;
+  line-height: 1.35;
+  text-align: left;
+}
+body[data-rm-modern] #bm-overlay #bm-output-status.rm-status {
+  border: 1px solid var(--bm-field-border);
+  background: var(--bm-field-bg);
+}
+#bm-overlay .rm-status [hidden] {
+  display: none !important;
+}
+/* Her portrait, at one screen pixel per art pixel. The steps() below keep her on that grid. */
+#bm-overlay .rm-status-mascot {
+  position: relative;
+  flex: none;
+  width: 60px;
+  height: 60px;
+  overflow: hidden;
+  border-radius: min(var(--bm-r-control), 10px);
+  background: #7a1428;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+#bm-overlay .rm-status[data-mode="asleep"] .rm-status-mascot {
+  background: #181e42;
+}
+#bm-overlay .rm-status-girl,
+#bm-overlay .rm-status-girl > * {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 60px;
+  max-width: none;
+  height: 60px;
+  margin: 0;
+  image-rendering: pixelated;
+  user-select: none;
+}
+#bm-overlay .rm-status-girl {
+  transform: translateY(1px);
+}
+/* Six frames of swaying hair, slid past a 60px window. The second row is the wild one. */
+#bm-overlay .rm-status-hair {
+  overflow: hidden;
+}
+#bm-overlay .rm-status-hair img {
+  display: block;
+  width: 360px;
+  max-width: none;
+  height: 120px;
+  margin: 0;
+  animation: rm-status-hair 2.4s steps(6) infinite;
+}
+#bm-overlay .rm-status[data-mode="asleep"] .rm-status-hair img {
+  animation-duration: 4.2s;
+}
+#bm-overlay .rm-status[data-mode="working"] .rm-status-hair img {
+  animation-duration: 1.8s;
+}
+@keyframes rm-status-hair {
+  to { transform: translateX(-360px); }
+}
+#bm-overlay .rm-status-girl .rm-status-lids {
+  animation: rm-status-blink 4.5s step-end infinite;
+}
+#bm-overlay .rm-status-z {
+  position: absolute;
+  left: 36px;
+  top: 16px;
+  width: 14px;
+  height: 14px;
+  opacity: 0;
+}
+#bm-overlay .rm-status-body {
+  flex: 1;
+  min-width: 0;
+}
+#bm-overlay .rm-status-sleep {
+  color: var(--bm-fg);
+  font-weight: 600;
+}
+#bm-overlay .rm-status-message {
+  color: var(--bm-muted);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+#bm-overlay .rm-status[data-mode="asleep"] .rm-status-message {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+#bm-overlay .rm-status-message.rm-status-error {
+  color: var(--bm-danger);
+}
+#bm-overlay .rm-status[data-mode="asleep"] .rm-status-girl {
+  animation: rm-status-breathe 4s step-end infinite;
+}
+#bm-overlay .rm-status[data-mode="asleep"] .rm-status-z {
+  animation: rm-status-z 4.8s linear infinite;
+}
+#bm-overlay .rm-status[data-mode="asleep"] .rm-status-z:nth-of-type(2) {
+  animation-delay: 1.6s;
+}
+#bm-overlay .rm-status[data-mode="asleep"] .rm-status-z:nth-of-type(3) {
+  animation-delay: 3.2s;
+}
+#bm-overlay .rm-status[data-mode="working"] .rm-status-girl {
+  animation: rm-status-nod 0.8s step-end infinite;
+}
+@keyframes rm-status-breathe {
+  0% { transform: translateY(4px); }
+  20% { transform: translateY(5px); }
+  40% { transform: translateY(6px); }
+  70% { transform: translateY(5px); }
+  90% { transform: translateY(4px); }
+}
+@keyframes rm-status-blink {
+  0% { opacity: 0; }
+  94% { opacity: 1; }
+  98%, 100% { opacity: 0; }
+}
+@keyframes rm-status-z {
+  0% { opacity: 0; transform: translate(-4px, 5px) scale(0.5); }
+  15% { opacity: 1; }
+  70% { opacity: 1; }
+  95%, 100% { opacity: 0; transform: translate(8px, -15px) scale(1); }
+}
+@keyframes rm-status-nod {
+  0% { transform: translateY(1px); }
+  25% { transform: translateY(2px); }
+  50% { transform: translateY(3px); }
+  75% { transform: translateY(2px); }
+}
+
+/* Clicked too often (mascotTemper.js): data-heat grows from 1 to 5. */
+#bm-overlay .rm-status:not([data-heat=""]) .rm-status-z {
+  display: none;
+}
+#bm-overlay .rm-status:not([data-heat=""]) .rm-status-mascot {
+  background: #7a1428;
+}
+#bm-overlay .rm-status:not([data-heat=""]) .rm-status-girl {
+  animation: none;
+}
+#bm-overlay .rm-status:is([data-heat="3"], [data-heat="4"], [data-heat="5"]) .rm-status-girl {
+  animation: rm-status-shake 0.32s step-end infinite;
+}
+#bm-overlay .rm-status:is([data-heat="4"], [data-heat="5"]) .rm-status-mascot {
+  background: #c4200f;
+}
+#bm-overlay .rm-status[data-heat="5"] .rm-status-mascot {
+  background: #ff8a00;
+}
+#bm-overlay .rm-status[data-heat="5"] .rm-status-girl {
+  animation-duration: 0.16s;
+}
+#bm-overlay .rm-status[data-heat="3"] .rm-status-hair img {
+  animation-duration: 1s;
+}
+#bm-overlay .rm-status:is([data-heat="4"], [data-heat="5"]) .rm-status-hair img {
+  margin-top: -60px;
+  animation-duration: 0.6s;
+}
+#bm-overlay .rm-status[data-heat="5"] .rm-status-hair img {
+  animation-duration: 0.42s;
+}
+#bm-overlay .rm-status .rm-is-punching .rm-status-girl {
+  animation: none !important;
+}
+/* The last stage: she turns her back on you. */
+#bm-overlay .rm-status.rm-status-sulking .rm-status-girl {
+  transform: translateY(3px) scaleX(-1);
+}
+#bm-overlay .rm-status.rm-status-sulking .rm-status-mascot {
+  cursor: not-allowed;
+}
+/* Her speech bubble (mascotBubble.js). A child of the page, so not under #bm-overlay. */
+.rm-bubble {
+  position: fixed;
+  z-index: 9050; /* over the window (9000), under its dialogs */
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(210px, 80vw);
+  padding: 10px 14px;
+  color: #14121c;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  pointer-events: none;
+  animation: rm-bubble-pop 0.16s steps(3);
+}
+.rm-bubble canvas {
+  position: absolute;
+  left: -27px;
+  top: -27px;
+  max-width: none;
+  image-rendering: pixelated;
+}
+.rm-bubble-text {
+  position: relative;
+  overflow-wrap: break-word;
+  text-wrap: balance;
+}
+.rm-bubble[data-heat="3"] {
+  color: #b3121d;
+  font-size: 15px;
+}
+.rm-bubble:is([data-heat="4"], [data-heat="5"]) {
+  max-width: min(270px, 88vw);
+  padding: 30px 42px;
+  color: #b3000f;
+  font-size: 17px;
+  font-weight: 900;
+}
+.rm-bubble:is([data-heat="4"], [data-heat="5"]) .rm-bubble-text {
+  animation: rm-status-shake 0.2s step-end infinite;
+}
+@keyframes rm-bubble-pop {
+  0% { transform: scale(0.4); }
+  100% { transform: scale(1); }
+}
+@keyframes rm-status-shake {
+  0% { transform: translate(-1px, 1px); }
+  25% { transform: translate(1px, 2px); }
+  50% { transform: translate(-1px, 2px); }
+  75% { transform: translate(1px, 1px); }
+}
+
+/* One row per task: loader, name, count, and a bar when the amount of work is known. */
+#bm-overlay .rm-status-tasks {
+  display: grid;
+  gap: 5px;
+}
+#bm-overlay .rm-status-tasks:not(:empty) ~ .rm-status-message {
+  margin-top: 5px;
+}
+#bm-overlay .rm-task {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px 7px;
+  color: var(--bm-fg);
+}
+#bm-overlay .rm-task-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#bm-overlay .rm-task-count {
+  color: var(--bm-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+#bm-overlay .rm-task-bar {
+  grid-column: 2 / -1;
+  height: 4px;
+  background: linear-gradient(90deg, var(--bm-gauge-on) var(--rm-task-progress, 0%), var(--bm-gauge-off) var(--rm-task-progress, 0%));
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 5px);
+  mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 5px);
+}
+#bm-overlay .rm-task-loader {
+  display: grid;
+  grid-template-columns: 5px 5px;
+  gap: 2px;
+  color: var(--bm-gauge-on);
+}
+#bm-overlay .rm-task-loader i {
+  height: 5px;
+  background: currentColor;
+  opacity: 0.2;
+  animation: rm-task-chase 1s linear infinite;
+}
+#bm-overlay .rm-task-loader i:nth-child(2) { animation-delay: 0.25s; }
+#bm-overlay .rm-task-loader i:nth-child(4) { animation-delay: 0.5s; }
+#bm-overlay .rm-task-loader i:nth-child(3) { animation-delay: 0.75s; }
+@keyframes rm-task-chase {
+  0% { opacity: 1; }
+  70%, 100% { opacity: 0.2; }
+}
+/* Finished: the four pixels light up together. Failed: they turn into a red pair on the diagonal. */
+#bm-overlay .rm-task:not([data-state="running"]) .rm-task-loader i {
+  animation: none;
+  opacity: 1;
+}
+#bm-overlay .rm-task[data-state="done"] {
+  color: var(--bm-muted);
+}
+#bm-overlay .rm-task[data-state="failed"],
+#bm-overlay .rm-task[data-state="failed"] .rm-task-loader {
+  color: var(--bm-danger);
+}
+#bm-overlay .rm-task[data-state="failed"] .rm-task-loader i:is(:nth-child(2), :nth-child(3)) {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  #bm-overlay .rm-status-girl,
+  #bm-overlay .rm-status-hair img,
+  #bm-overlay .rm-status-z,
+  #bm-overlay .rm-task-loader i,
+  .rm-bubble,
+  .rm-bubble .rm-bubble-text {
+    animation: none !important;
+  }
+  #bm-overlay .rm-status-lids {
+    display: none;
+  }
+  #bm-overlay .rm-status[data-mode="asleep"] .rm-status-z:nth-of-type(1) {
+    opacity: 1;
+  }
+  #bm-overlay .rm-task-loader i {
+    opacity: 0.6;
+  }
+}
+
+/* My streams (streamsUi.js) */
+.rm-streams-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.rm-stream {
+  padding: 7px 10px;
+  border-radius: var(--bm-r-card, 8px);
+  background: var(--bm-subtle-bg);
+  color: var(--bm-fg);
+  font-size: 13px;
+}
+.rm-stream > summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+.rm-stream > summary > b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rm-stream[open] > summary {
+  margin-bottom: 7px;
+}
+.rm-streams-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.rm-streams-row > :is(input[type="text"], .bm-remote-autocomplete-wrap) {
+  flex: 1;
+  min-width: 0;
+}
+.rm-streams-row .bm-remote-autocomplete-wrap > input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.rm-streams-row > button {
+  flex: none;
+}
+.rm-stream > :not(summary) + * {
+  margin-top: 7px;
+}
+.rm-stream-templates {
+  position: relative;
+  max-height: 250px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  list-style: none;
+}
+.rm-stream-templates > li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+}
+.rm-stream-templates > li > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rm-stream-templates > li > button {
+  flex: none;
+  min-width: 26px;
+  padding: 2px 6px;
+}
+body[data-rm-layout-theme] #rm-streams-window .rm-stream-templates button[data-action="move"] {
+  min-width: 0;
+  padding: 2px;
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  opacity: 0.65;
+  cursor: grab;
+  touch-action: none;
+}
+body[data-rm-layout-theme] #rm-streams-window .rm-stream-templates button[data-action="remove"] {
+  padding: 2px 6px;
+}
+.rm-stream-templates > li.rm-stream-highlighted > span {
+  font-weight: 700;
+}
+.rm-stream-templates > li[data-pinned="true"]:has(+ li[data-pinned="false"]) {
+  border-bottom: 1px solid var(--bm-border-strong);
+}
+.rm-stream-templates > li.rm-stream-dragged {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+#rm-streams-window .rm-stream-dragged button[data-action="move"] {
+  cursor: grabbing;
+}
+body[data-rm-modern] #rm-streams-window :is(.bm-bot-account-line button, .rm-stream-templates button, .rm-streams-tools button) {
+  background: var(--bm-quiet-bg);
+  color: var(--bm-fg);
+  box-shadow: none;
+}
+body[data-rm-modern] #rm-streams-window :is(.bm-bot-account-line button, .rm-stream-templates button, .rm-streams-tools button):hover:not(:disabled) {
+  background: var(--bm-quiet-hover);
+}
+/* Pin and star: an outline while off, filled while on. */
+body[data-rm-layout-theme] #rm-streams-window .rm-stream-templates button:is([data-action="pin"], [data-action="star"], [data-action="remove"]) {
+  padding: 2px 6px;
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+  color: inherit;
+  opacity: 0.65;
+}
+body[data-rm-layout-theme] #rm-streams-window .rm-stream-templates button[data-action][aria-pressed="true"] {
+  background: var(--rm-on-bg, var(--bm-btn-bg));
+  color: var(--bm-on-check, var(--bm-btn-text));
+  opacity: 1;
+}
+.rm-stream-templates button[data-action="star"][aria-pressed="true"] .rm-icon {
+  fill: currentColor;
+}
+body[data-rm-layout-theme] #rm-streams-window .rm-stream-templates button[data-action]:is(:hover, :focus-visible):not(:disabled) {
+  opacity: 1;
+}
+
+/* Phones: two text sizes, 14px and 12px for what is secondary. */
+@media (max-width: 640px), (pointer: coarse) {
+  body[data-rm-layout-theme] #bm-overlay:not(.bm-overlay-minimized) :is(summary, p, label, button:not(.bm-theme-palette), select, input:not([type="checkbox"], [type="radio"]), .bm-setting-row > span, #bm-templatefilter-list [data-sort-id] > span),
+  body[data-rm-layout-theme] .bm-text-template-window :is(label, button, select, textarea, input:not([type="checkbox"], [type="radio"])) {
+    font-size: 14px !important;
+  }
+  body[data-rm-layout-theme] #bm-overlay:not(.bm-overlay-minimized) :is(small, .bm-bot-account-user, .bm-template-count, .bm-theme-palette, .bm-theme-palette span),
+  body[data-rm-layout-theme] .bm-text-template-window :is(.bm-text-template-window-meta, .bm-bot-account-user) {
+    font-size: 12px !important;
+  }
+  /* The wplace theme is not one of the modern ones: its row buttons get the same size to tap. */
+  body[data-rm-layout-theme="wplace"] #bm-overlay #bm-templatefilter-list .bm-icon-link {
+    width: 36px;
+    height: 36px;
+  }
+  body[data-rm-layout-theme] #bm-overlay:not(.bm-overlay-minimized) {
+    overflow-x: hidden;
+  }
+  body[data-rm-layout-theme] #rm-streams-window .rm-stream-templates > li > span {
+    font-size: 14px !important;
+  }
+  body[data-rm-layout-theme] #rm-streams-window .rm-stream-templates button[data-action] {
+    min-width: 36px;
+  }
+  body[data-rm-layout-theme] .bm-text-template-window .bm-text-template-window-close {
+    width: 36px !important;
+    height: 36px !important;
+  }
+  body #bm-archive-mode :is(button, select, input) {
+    font-size: 14px;
+  }
+}
+/* iPhones and iPads zoom the page into a focused field whose text is under 16px. */
+@supports (-webkit-touch-callout: none) {
+  body[data-rm-layout-theme] :is(#bm-overlay:not(.bm-overlay-minimized), .bm-text-template-window, #bm-archive-mode) :is(input:not([type="checkbox"], [type="radio"]), select, textarea):not(#rm-none) {
+    font-size: 16px !important;
+  }
+}

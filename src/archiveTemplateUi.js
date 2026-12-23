@@ -3,6 +3,7 @@
  */
 
 import { makePanelDraggable, makePointerPannable, registerFloatingPanel } from './utils.js';
+import { runTask } from './statusBoard.js';
 import { coordsTileCoordsToGeoCoords, getMapCanvasElement, projectGeoToScreen, wheelZoomMap } from './utilsMaptiler.js';
 
 /**
@@ -11,6 +12,7 @@ import { coordsTileCoordsToGeoCoords, getMapCanvasElement, projectGeoToScreen, w
  *
  * @param {object} deps Shared helpers and runtime services from `main.js`.
  * @returns {{
+ *   fetchArchiveTemplateVersions: Function,
  *   openArchiveTemplateBuilder: Function,
  *   startArchiveTemplatePointCapture: Function,
  *   cancelArchiveTemplatePointCapture: Function,
@@ -1091,11 +1093,14 @@ export const createArchiveTemplateUi = (deps = {}) => {
           }
           context.imageSmoothingEnabled = false;
           context.clearRect(0, 0, buildRect.width, buildRect.height);
-          await iterateArchiveTemplateTiles(buildRect, {
+          await runTask('status.task.archive', {}, (task) => iterateArchiveTemplateTiles(buildRect, {
             archiveVersion,
             archiveBaseUrl,
             concurrency: TEMPLATE_ARCHIVE_PREVIEW_DOWNLOAD_CONCURRENCY,
-            onProgress: (done, total) => setProgress(done, total),
+            onProgress: (done, total) => {
+              setProgress(done, total);
+              task.step(done, total);
+            },
             onTile: ({ image, tx, ty }) => {
               context.drawImage(
                 image,
@@ -1103,7 +1108,7 @@ export const createArchiveTemplateUi = (deps = {}) => {
                 ty * TEMPLATE_TILE_SIZE - buildRect.top
               );
             },
-          });
+          }));
           if (forceTransparentInput.checked) {
             // Every tile loaded (a missing one aborts the build), so a transparent pixel here
             // really was unpainted at that moment.
@@ -1163,6 +1168,7 @@ export const createArchiveTemplateUi = (deps = {}) => {
               await templateManager.deleteTemplate(targetTemplateStorageKey);
             } catch (_) {}
           }
+          window.bmRevealTemplate?.(createdTemplate);
           const shouldDownloadAfterCreate = downloadAfterCreate && typeof downloadTemplateImageBlob === 'function';
           let downloadResult = null;
           let downloadError = null;
@@ -1499,6 +1505,7 @@ export const createArchiveTemplateUi = (deps = {}) => {
   });
 
   return {
+    fetchArchiveTemplateVersions,
     openArchiveTemplateBuilder,
     startArchiveTemplatePointCapture,
     cancelArchiveTemplatePointCapture,

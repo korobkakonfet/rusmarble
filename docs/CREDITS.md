@@ -35,3 +35,4 @@ Special Thanks:
 * Nomad and [Gustav](https://www.youtube.com/@gustav_vv) for the tutorials!
 * TheBlueCorner for getting me interested in online pixel canvases!
 
+Bundled fonts (SIL Open Font License 1.1, full text in [src/fonts/open/OFL.txt](../src/fonts/open/OFL.txt)): Onest, Nunito, Unbounded, Rubik, Commissioner, Tektur, JetBrains Mono.

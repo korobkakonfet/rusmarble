@@ -621,7 +621,7 @@
 #bm-bot-update-window > *,
 #bm-remote-move-window > *,
 #bm-custom-theme-window > *,
-#rm-pixel-effects-window > *,
+:is(#rm-pixel-effects-window, #rm-streams-window) > *,
 .bm-template-position-joystick > * {
   position: relative;
   z-index: 1;
@@ -635,7 +635,7 @@
 #bm-bot-update-window,
 #bm-remote-move-window,
 #bm-custom-theme-window,
-#rm-pixel-effects-window,
+:is(#rm-pixel-effects-window, #rm-streams-window),
 .bm-template-position-joystick {
   border: 1px solid var(--bm-glass-border);
   box-shadow: var(--bm-glass-shadow), var(--bm-glass-inner-shadow);
@@ -1139,8 +1139,10 @@ body[data-rm-site-font] *:not(.font-flag, svg, svg *, [id^="bm-"], [id^="bm-"] *
   vertical-align: middle;
 }
 
-#bm-button-distance {
-  vertical-align: middle;
+div:has(> #bm-button-distance) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 #bm-button-distance.bm-distance-active {
@@ -1150,19 +1152,17 @@ body[data-rm-site-font] *:not(.font-flag, svg, svg *, [id^="bm-"], [id^="bm-"] *
 
 #bm-button-convert,
 #bm-button-distance,
+#bm-button-archive,
 #bm-button-website {
   width: 1.7em;
   height: 1.7em;
   padding: 0 !important;
 }
 
-#bm-button-convert .bm-action-icon,
-#bm-button-distance .bm-action-icon,
-#bm-button-website .bm-action-icon {
-  display: inline-block;
+.bm-help > .bm-action-icon {
+  display: block;
   line-height: 1;
   font-size: 13px;
-  transform: translateY(-0.5px);
 }
 
 /* Pin button image*/
@@ -1430,7 +1430,7 @@ input[type="file"][id*="template"] {
 #bm-bot-update-window button,
 #bm-remote-move-window button,
 #bm-custom-theme-window button,
-#rm-pixel-effects-window button,
+:is(#rm-pixel-effects-window, #rm-streams-window) button,
 .bm-template-position-joystick button {
   background: var(--bm-btn-bg);
   color: var(--bm-btn-text);
@@ -1506,12 +1506,12 @@ input[type="file"][id*="template"] {
 #bm-bot-update-window button:hover,
 #bm-remote-move-window button:hover,
 #bm-custom-theme-window button:hover,
-#rm-pixel-effects-window button:hover,
+:is(#rm-pixel-effects-window, #rm-streams-window) button:hover,
 #bm-remote-template-window button:focus-visible,
 #bm-bot-update-window button:focus-visible,
 #bm-remote-move-window button:focus-visible,
 #bm-custom-theme-window button:focus-visible,
-#rm-pixel-effects-window button:focus-visible,
+:is(#rm-pixel-effects-window, #rm-streams-window) button:focus-visible,
 .bm-template-position-joystick button:hover,
 .bm-template-position-joystick button:focus-visible {
   background: var(--bm-btn-hover);
@@ -1531,12 +1531,12 @@ input[type="file"][id*="template"] {
 #bm-bot-update-window button:active,
 #bm-remote-move-window button:active,
 #bm-custom-theme-window button:active,
-#rm-pixel-effects-window button:active,
+:is(#rm-pixel-effects-window, #rm-streams-window) button:active,
 #bm-remote-template-window button:disabled,
 #bm-bot-update-window button:disabled,
 #bm-remote-move-window button:disabled,
 #bm-custom-theme-window button:disabled,
-#rm-pixel-effects-window button:disabled,
+:is(#rm-pixel-effects-window, #rm-streams-window) button:disabled,
 .bm-template-position-joystick button:active,
 .bm-template-position-joystick button:disabled {
   background: var(--bm-btn-active);
@@ -1608,10 +1608,27 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   letter-spacing: 0.08em;
 }
 
-.bm-root-badge {
-  color: #4caf50;
-  border-color: #4caf50;
-  background: rgba(76, 175, 80, 0.12);
+#bm-overlay .bm-root-badge {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin: 0 5px 0 0;
+  border-radius: 3px;
+  vertical-align: -3px;
+}
+
+#bm-overlay .bm-remote-mark {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin: 0 5px 0 0;
+  color: var(--bm-highlight-text);
+  vertical-align: -3px;
+}
+#bm-overlay .bm-remote-mark svg {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .bm-archive-badge {
@@ -1913,6 +1930,33 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   border: 1px solid var(--bm-highlight-border);
   border-radius: 6px;
   padding: 2px 4px;
+  /* Some themes' highlight colours are close to their panel; the bar and the bold name are not. */
+  box-shadow: inset 3px 0 0 var(--bm-highlight-text);
+}
+.bm-template-highlight .bm-templatename {
+  color: var(--bm-highlight-text);
+  font-weight: 700;
+}
+
+/* A row's buttons show while the mouse is over the list. They keep their place, so names do not jump.
+   Always shown: on touch screens (some phones claim to hover, hence the pointer check), on the row reached with the keyboard, on a row asking whether to
+   delete, and on the one being moved. */
+@media (hover: hover) and (pointer: fine) {
+  #bm-templatefilter-list [data-sort-id] > :is(.bm-icon-link, .bm-delete-anchor) {
+    transition: opacity 0.12s;
+  }
+  #bm-templatefilter-list:not(:hover) [data-sort-id]:not(.bm-template-row-danger, .bm-template-position-editing, :has(:focus-visible)) > :is(.bm-icon-link, .bm-delete-anchor) {
+    opacity: 0;
+  }
+}
+
+/* The template just added; main.js scrolls to it. */
+#bm-overlay #bm-templatefilter-list .rm-template-added {
+  animation: rm-template-added 2.5s ease-out both;
+}
+@keyframes rm-template-added {
+  0%, 60% { outline: 2px solid var(--bm-highlight-text); outline-offset: -2px; background-color: var(--bm-highlight-bg); }
+  100% { outline: 2px solid transparent; outline-offset: -2px; }
 }
 
 .bm-template-position-editing {
@@ -2539,7 +2583,7 @@ span.bm-templatename:hover, a.bm-templatename:focus {
 #bm-bot-update-window,
 #bm-remote-move-window,
 #bm-custom-theme-window,
-#rm-pixel-effects-window {
+:is(#rm-pixel-effects-window, #rm-streams-window) {
   position: fixed;
   z-index: 9103;
   display: flex;
@@ -2583,7 +2627,7 @@ span.bm-templatename:hover, a.bm-templatename:focus {
 #bm-bot-update-window .bm-text-template-window-close,
 #bm-remote-move-window .bm-text-template-window-close,
 #bm-custom-theme-window .bm-text-template-window-close,
-#rm-pixel-effects-window .bm-text-template-window-close,
+:is(#rm-pixel-effects-window, #rm-streams-window) .bm-text-template-window-close,
 .bm-text-template-window-close {
   margin-left: auto;
   display: flex;
@@ -2864,7 +2908,7 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   #bm-bot-update-window,
   #bm-remote-move-window,
   #bm-custom-theme-window,
-  #rm-pixel-effects-window {
+  :is(#rm-pixel-effects-window, #rm-streams-window) {
     right: 8px !important;
     left: 8px !important;
     width: auto !important;
@@ -3000,7 +3044,7 @@ span.bm-templatename:hover, a.bm-templatename:focus {
  * shadow on panels, ink-framed inset fields and its pixel display font on headings. Colours come
  * from the tokens above; only shapes are set here. Floating windows sit outside #bm-overlay, so
  * this keys off `data-rm-layout-theme` on <html> (set by applyLayoutTheme in main.js). */
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) {
   border-width: 3px;
   border-color: var(--pixel-ink);
   border-radius: 0;
@@ -3008,28 +3052,28 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(*, *::before, *::after) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) :is(*, *::before, *::after) {
   border-radius: 0 !important;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) button {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) button {
   border-color: var(--pixel-button-frame);
 }
 /* Fields. Many carry inline border/background styles (userSettings.js, main.js), hence !important. */
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea) {
   border: 2px solid var(--pixel-ink) !important;
   background-color: var(--color-base-100) !important;
   color: var(--color-base-content) !important;
   box-shadow: inset 2px 2px 0 var(--pixel-field-shade) !important;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea):focus-visible {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea):focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 1px;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(input, textarea)::placeholder {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) :is(input, textarea)::placeholder {
   color: var(--pixel-placeholder);
 }
 /* wplace's pixel checkbox/radio: an ink-framed inset well that fills with the primary colour. */
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]) {
   appearance: none;
   -webkit-appearance: none;
   flex-shrink: 0;
@@ -3043,25 +3087,25 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   image-rendering: pixelated;
   cursor: pointer;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:is(:checked, :indeterminate) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) input[type="checkbox"]:is(:checked, :indeterminate) {
   background-color: var(--color-primary);
   box-shadow: inset 2px 2px 0 var(--pixel-primary-shade);
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:checked {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) input[type="checkbox"]:checked {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='white' d='M1 3h1v2H1zM2 4h1v2H2zM3 5h1v2H3zM4 4h1v2H4zM5 3h1v2H5zM6 2h1v2H6z'/%3E%3C/svg%3E"), linear-gradient(#009440, #009440);
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="checkbox"]:indeterminate {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) input[type="checkbox"]:indeterminate {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='white' d='M2 3h4v2H2z'/%3E%3C/svg%3E"), linear-gradient(#009440, #009440);
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input[type="radio"]:checked {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) input[type="radio"]:checked {
   background-color: var(--color-primary);
   box-shadow: inset 0 0 0 2px var(--color-base-100);
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]):disabled {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]):disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]):focus-visible {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) input:is([type="checkbox"], [type="radio"]):focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 1px;
 }
@@ -3092,7 +3136,7 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   border: 0;
   border-top: 2px solid var(--pixel-ink);
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) hr {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) hr {
   border-color: var(--pixel-button-frame);
 }
 :root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"] #bm-bar-drag {
@@ -3107,14 +3151,14 @@ span.bm-templatename:hover, a.bm-templatename:focus {
 /* wplace's pixel font throughout (it has Cyrillic). A custom UI font (theme editor -> Font) takes
  * precedence. Set on the windows and inherited; form controls don't inherit fonts by default, so
  * they're told to, at zero specificity so rules that pick a monospace font still win. */
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font]) :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font]) :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) {
   font-family: var(--font-pixel);
   letter-spacing: 0.02em;
 }
-:where(:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font])) :where(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :where(button, input, select, textarea) {
+:where(:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font])) :where(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) :where(button, input, select, textarea) {
   font-family: inherit;
 }
-:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font]) :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, #rm-pixel-effects-window, .bm-template-position-joystick) :is(h1, h2, h3) {
+:root[data-game-ui]:not([data-standard-ui]) > body[data-rm-layout-theme="wplace"]:not([data-rm-ui-font]) :is(#bm-overlay, #bm-contain-chat.bm-chat-floating, #bm-chat-bans-window, #bm-text-template-window, #bm-flag-template-window, #bm-remote-template-window, #bm-bot-update-window, #bm-remote-move-window, #bm-custom-theme-window, :is(#rm-pixel-effects-window, #rm-streams-window), .bm-template-position-joystick) :is(h1, h2, h3) {
   font-family: var(--font-pixel-display, var(--font-pixel));
   color: var(--pixel-title);
 }
@@ -3459,7 +3503,7 @@ span.bm-templatename:hover, a.bm-templatename:focus {
   #bm-bot-update-window,
   #bm-remote-move-window,
   #bm-custom-theme-window,
-  #rm-pixel-effects-window {
+  :is(#rm-pixel-effects-window, #rm-streams-window) {
     max-height: 86dvh;
     padding-bottom: env(safe-area-inset-bottom);
   }
@@ -3774,4 +3818,244 @@ span.font-flag[data-rm-owned-flag]::before {
 }
 .bm-bot-position-status.bm-bot-position-error {
   color: #e0574f;
+}
+
+/* ---- Archive mode (archiveMode.js) ----------------------------------------------------------
+ * Hides everything but the map. `visibility`, not `display`: it leaves layout, scroll positions
+ * and open windows as they were, hidden elements take no pointer events, and the exceptions below
+ * can sit anywhere in the tree. */
+body[data-rm-archive-mode] * {
+  visibility: hidden !important;
+}
+
+body[data-rm-archive-mode] .maplibregl-canvas,
+body[data-rm-archive-mode] .maplibregl-ctrl-attrib,
+body[data-rm-archive-mode] .maplibregl-ctrl-attrib *,
+body[data-rm-archive-mode] #bm-archive-mode,
+body[data-rm-archive-mode] #bm-archive-mode * {
+  visibility: visible !important;
+}
+
+#bm-archive-mode {
+  position: fixed;
+  z-index: 10060;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(640px, calc(100vw - 16px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--bm-border-strong, rgba(255, 255, 255, 0.25));
+  border-radius: var(--bm-r-window, 16px);
+  background: var(--bm-bg, rgba(20, 20, 20, 0.95));
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  color: var(--bm-fg, #fff);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  font-family: var(--bm-font, inherit);
+  font-size: 13px;
+  line-height: 1.35;
+  outline: none;
+}
+
+/* Floats above the bar, over the map that is still the previous snapshot. */
+.bm-archive-mode-loader {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 10px 18px 10px 14px;
+  border: 1px solid var(--bm-border-strong, rgba(255, 255, 255, 0.25));
+  border-radius: 999px;
+  background: var(--bm-panel-bg, var(--bm-bg, #1e1e1e));
+  color: var(--bm-fg, #fff);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bm-archive-mode-loader[hidden] {
+  display: none;
+}
+
+.bm-archive-mode-spinner {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 3px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: rm-archive-spin 0.8s linear infinite;
+}
+
+@keyframes rm-archive-spin {
+  to { transform: rotate(360deg); }
+}
+
+.bm-archive-mode-info,
+.bm-archive-mode-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bm-archive-mode-controls {
+  position: relative;
+  justify-content: center;
+}
+
+.bm-archive-mode-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 10px;
+}
+
+.bm-archive-mode-date {
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.bm-archive-mode-status {
+  color: var(--bm-muted, rgba(255, 255, 255, 0.65));
+  font-size: 12px;
+}
+
+.bm-archive-mode-status.bm-archive-mode-status-error {
+  color: var(--bm-danger, #f87171);
+}
+
+.bm-archive-mode-btn,
+.bm-archive-mode-play,
+.bm-archive-mode-exit,
+.bm-archive-mode-date-input,
+.bm-archive-mode-speed {
+  box-sizing: border-box;
+  height: 34px;
+  border: 1px solid var(--bm-border, rgba(255, 255, 255, 0.2));
+  border-radius: var(--bm-r-control, 8px);
+  background: var(--bm-subtle-bg, rgba(255, 255, 255, 0.1));
+  color: var(--bm-fg, #fff);
+  font: inherit;
+  cursor: pointer;
+}
+
+.bm-archive-mode-btn,
+.bm-archive-mode-play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  padding: 0;
+  font-size: 15px;
+}
+
+.bm-archive-mode-play {
+  width: 56px;
+}
+
+.bm-archive-mode-play,
+.bm-archive-mode-exit {
+  border-color: transparent;
+  background: var(--bm-btn-bg, #4f8ff7);
+  color: var(--bm-btn-text, #fff);
+}
+
+.bm-archive-mode-exit {
+  flex: none;
+  padding: 0 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bm-archive-mode-date-input,
+.bm-archive-mode-speed {
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bm-archive-mode-speed {
+  position: absolute;
+  right: 0;
+}
+
+.bm-archive-mode-speed option {
+  background: var(--bm-panel-bg, #1e1e1e);
+  color: var(--bm-fg, #fff);
+}
+
+.bm-archive-mode-timeline {
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--bm-accent, #4f8ff7);
+  cursor: pointer;
+}
+
+.bm-archive-mode-btn:hover:not(:disabled) {
+  background: var(--bm-border-strong, rgba(255, 255, 255, 0.18));
+}
+
+.bm-archive-mode-play:hover:not(:disabled),
+.bm-archive-mode-exit:hover {
+  background: var(--bm-btn-hover, #6ba1fa);
+}
+
+#bm-archive-mode :focus-visible {
+  outline: 2px solid var(--bm-accent, #4f8ff7);
+  outline-offset: 2px;
+}
+
+#bm-archive-mode :disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+@media (max-width: 600px) {
+  #bm-archive-mode {
+    bottom: max(8px, env(safe-area-inset-bottom));
+    padding: 10px;
+  }
+
+  .bm-archive-mode-info {
+    flex-wrap: wrap;
+  }
+
+  .bm-archive-mode-heading {
+    flex-basis: 100%;
+  }
+
+  .bm-archive-mode-date-input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .bm-archive-mode-btn,
+  .bm-archive-mode-play,
+  .bm-archive-mode-exit,
+  .bm-archive-mode-date-input,
+  .bm-archive-mode-speed {
+    height: 40px;
+  }
+
+  .bm-archive-mode-btn {
+    width: 40px;
+  }
+
+  .bm-archive-mode-speed {
+    position: static;
+  }
 }

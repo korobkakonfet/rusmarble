@@ -31,7 +31,7 @@ import { PENDING_CHECK_REFRESH_EVENT } from './pendingPaintCheck.js';
  * @param {object} deps.themeList - Available theme list.
  * @param {() => void} deps.openCustomThemeEditor - Opens the custom theme editor window.
  * @param {() => void} deps.openPixelEffectsEditor - Opens the "My pixel effects" window.
- * @param {() => void} deps.openBotAccount - Opens the Telegram/Discord bot window (sign-in, "Update in bot").
+ * @param {() => void} deps.openStreams - Opens "My streams".
  * @param {() => {element: HTMLElement}} deps.createBotAccountLine - The signed-in account with Sign in / Sign out.
  * @param {string} deps.outputStatusId - Element id for the status output.
  * @returns {import('./Overlay.js').default} Overlay builder instance for chaining.
@@ -62,8 +62,8 @@ export function buildUserSettingsSection({
   themeList,
   openCustomThemeEditor,
   openPixelEffectsEditor,
-  openBotAccount,
   createBotAccountLine,
+  openStreams,
   outputStatusId,
   t,
 }) {
@@ -106,24 +106,11 @@ export function buildUserSettingsSection({
             });
           }).buildElement()
         .buildElement()
-        .addSmall({
-          'id': 'bm-template-streams-help',
-          'style': 'display: block; padding-left: 1.5em; white-space: normal; overflow-wrap: anywhere; line-height: 1.35;'
-        }, (_, small) => {
-          const betaLabel = document.createElement('b');
-          betaLabel.textContent = t('settings.templateStreams.helpPrefix');
-          small.appendChild(betaLabel);
-          small.append(t('settings.templateStreams.helpBody'));
-          const botLink = document.createElement('a');
-          botLink.href = 'https://t.me/rusmarble_bot';
-          botLink.textContent = '@rusmarble_bot';
-          botLink.target = '_blank';
-          botLink.rel = 'noopener noreferrer';
-          botLink.style.color = 'var(--bm-link, #8ecbff)';
-          botLink.style.textDecoration = 'underline';
-          small.appendChild(botLink);
-          small.append('.');
-        }).buildElement()
+        .addDiv({'className': 'bm-setting-row'})
+          .addButton({'id': 'rm-open-streams', 'textContent': t('settings.streams.open')}, (instance, button) => {
+            button.addEventListener('click', () => { openStreams(); });
+          }).buildElement()
+        .buildElement()
         .addDiv({'className': 'bm-setting-row'})
           .addSpan({'id': 'bm-layout-language-label', 'textContent': t('settings.language.label')}).buildElement()
           .addSelect({'id': 'bm-layout-language'}, (instance, select) => {
@@ -176,21 +163,19 @@ export function buildUserSettingsSection({
             button.addEventListener('click', () => { openCustomThemeEditor?.(); });
           }).buildElement()
         .buildElement()
+        .addDiv({'className': 'bm-setting-row'})
+          .addSpan({'id': 'rm-font-label', 'textContent': t('settings.font.label')}).buildElement()
+          // Filled by refreshFontPicker() in main.js
+          .addDiv({'id': 'rm-font-picker', 'className': 'bm-theme-palettes', 'role': 'group'}).buildElement()
+        .buildElement()
         .addDiv({'className': 'bm-setting-row', 'style': 'align-items: center; gap: 6px;'})
-          .addSpan({'textContent': t('settings.pixelEffects.label')}).buildElement()
-          .addButton({'textContent': t('settings.pixelEffects.open')}, (instance, button) => {
+          .addSpan({'id': 'rm-pixel-effects-label', 'textContent': t('settings.pixelEffects.label')}).buildElement()
+          .addButton({'id': 'rm-pixel-effects-open', 'textContent': t('settings.pixelEffects.open')}, (instance, button) => {
             button.title = t('settings.pixelEffects.title');
             button.addEventListener('click', () => { openPixelEffectsEditor?.(); });
           }).buildElement()
         .buildElement()
-        .addDiv({'className': 'bm-setting-row', 'style': 'align-items: center; gap: 6px;'})
-          .addSpan({'textContent': t('settings.botAccount.label')}).buildElement()
-          .addButton({'textContent': t('settings.botAccount.open')}, (instance, button) => {
-            button.title = t('settings.botAccount.title');
-            button.addEventListener('click', () => { openBotAccount?.(); });
-          }).buildElement()
-        .buildElement()
-        .addDiv({'className': 'bm-setting-row', 'style': 'align-items: center; gap: 6px;'}, (instance, row) => {
+        .addDiv({'id': 'rm-bot-account-line', 'className': 'bm-setting-row', 'style': 'align-items: center; gap: 6px;'}, (instance, row) => {
           const line = createBotAccountLine?.();
           if (line) row.appendChild(line.element);
           else row.style.display = 'none';
@@ -294,7 +279,7 @@ export function buildUserSettingsSection({
             instance.handleDisplayStatus(enabled ? "Map comments are now Enabled." : "Map comments are now Disabled.");
           });
         }).buildElement()
-        .addCheckbox({'id': 'bm-safe-mode-enabled', 'textContent': 'Safe mode (disable hooks)', 'checked': templateManager.isSafeModeEnabled?.() ?? false}, (instance, label, checkbox) => {
+        .addCheckbox({'id': 'bm-safe-mode-enabled', 'textContent': t('settings.safeMode'), 'checked': templateManager.isSafeModeEnabled?.() ?? false}, (instance, label, checkbox) => {
           checkbox.addEventListener('change', async () => {
             const enabled = checkbox.checked;
             await templateManager.setSafeModeEnabled?.(enabled);
@@ -324,7 +309,7 @@ export function buildUserSettingsSection({
             instance.handleDisplayStatus(checkbox.checked ? 'Wide palette enabled.' : 'Wide palette disabled.');
           });
         }).buildElement()
-        .addCheckbox({'id': 'bm-archive-background-enabled', 'textContent': 'Show latest archive as background', 'checked': templateManager.isArchiveBackgroundEnabled()}, (instance, label, checkbox) => {
+        .addCheckbox({'id': 'bm-archive-background-enabled', 'textContent': t('settings.archiveBackground'), 'checked': templateManager.isArchiveBackgroundEnabled()}, (instance, label, checkbox) => {
           checkbox.addEventListener('change', async () => {
             const enabled = checkbox.checked;
             await templateManager.setArchiveBackgroundEnabled(enabled);
@@ -332,7 +317,7 @@ export function buildUserSettingsSection({
             instance.handleDisplayStatus(enabled ? 'Archive background enabled.' : 'Archive background disabled.');
           });
         }).buildElement()
-        .addCheckbox({'id': 'bm-hide-alliance-hq', 'textContent': 'Hide selected alliance HQ markers', 'checked': templateManager.isAllianceHqHidden()}, (instance, label, checkbox) => {
+        .addCheckbox({'id': 'bm-hide-alliance-hq', 'textContent': t('settings.hideAllianceHq'), 'checked': templateManager.isAllianceHqHidden()}, (instance, label, checkbox) => {
           checkbox.addEventListener('change', async () => {
             const enabled = checkbox.checked;
             await templateManager.setAllianceHqHidden(enabled);

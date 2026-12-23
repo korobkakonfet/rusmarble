@@ -12,15 +12,20 @@ import TemplateManager from './templateManager.js';
 import { normalizeTemplatePaletteConversionOptions, templatePaletteConversionDefaults } from './Template.js';
 import { templateWorkerManager } from './templateWorkerManager.js';
 import { buildUserSettingsSection } from './userSettings.js';
+import { arrangeSettings } from './settingsGroups.js';
 import { createTemplateSync, normalizeRemoteOrder } from './templateSync.js';
 import { createMapCommentManager } from './mapComments.js';
 import { createHqTemplateManager } from './hqTemplate.js';
 import { createTemplateCreationUi } from './templateCreationUi.js';
 import { createArchiveTemplateUi } from './archiveTemplateUi.js';
+import { createArchiveMode } from './archiveMode.js';
 import { createBotAccount } from './botAccount.js';
+import { createStreamsUi } from './streamsUi.js';
+import { RUSPIX_ICON } from './ruspixIcon.js';
 import { CUSTOM_LAYOUT_THEME, CUSTOM_THEME_DRAG_BG_VAR, CUSTOM_THEME_TOKENS, normalizeCustomThemeColor, buildCustomThemeCssVars, buildCustomThemeSiteVars, customThemeColorToCss, getDefaultCustomTheme, normalizeUiFont, buildUiFontFamily, buildUiFontFaceCss, UI_FONT_FILE_STORAGE_KEY, UI_FONT_FILE_FAMILY, UI_FONT_BALANCED_FAMILY, measureBalancedFontMetrics, buildBalancedFontFaceCss } from './customTheme.js';
 import { createCustomThemeUi } from './customThemeUi.js';
 import { createPixelEffectsStore } from './pixelEffects.js';
+import { pickReaction } from './mascotReactions.js';
 import { createPixelEffectsUi } from './pixelEffectsUi.js';
 import { initOverlayDodge } from './overlayDodge.js';
 import { initStoreFlagOrder } from './storeFlagOrder.js';
@@ -74,6 +79,10 @@ import { installPendingPaintCheck } from './pendingPaintCheck.js';
 import { consoleLog, consoleWarn, consoleError, isDebugLoggingEnabled, consoleHelpersEnabled, selectAllCoordinateInputs, rgbToMeta, colorpalette, getOverlayCoords, sortByOptions, getCurrentColor, cleanUpCanvas, calculateTopLeftAndSize, testCanvasSize, downloadTile, createBitmapPreservingPixels, initMobileLayout, isMobileLayout, makePanelDraggable, registerFloatingPanel, findPaintPanelHeading, insertIntoPaintPanelToolbar, applyWidePalette, setPageFlag, getPageFlag } from './utils.js';
 import { getCenterGeoCoords, getPixelPerWplacePixel, isMapMoving, getMapBounds, forceRefreshTiles, removeLayer, themeList, setTheme, isMapTilerLoaded, teleportToTileCoords, teleportToGeoCoords, coordsTileCoordsToGeoCoords, coordsGeoCoordsToTileCoords, doAfterMapFound, panMap, setZoom, getZoom, getCurrentTileSize, getMountedTemplateCanvasSourceIDs, setForcedTileRefreshSuppressed, applyArchiveBgLayerToMap, getArchiveBgDiag, loadArchiveTile, setTemplateSortIDLayersOpacity, registerBmCanvasRestoreOnStyleChange, projectGeoToScreen, unprojectScreenToGeo, getMapCanvasElement, findMapHandleButton, syncSiteSkin, jumpCameraTo} from './utilsMaptiler.js';
 import { buildFontFaceCss, BUNDLED_FONTS } from './fonts.js';
+import { uiIcon } from './uiIcons.js';
+import { syncThemePicker } from './themePicker.js';
+import { syncFontPicker } from './fontPicker.js';
+import { mountStatusBoard, playReaction, runTask, setStatusLanguage } from './statusBoard.js';
 // import { getCenterGeoCoords, addTemplate } from './utilsMaptiler.js';
 
 const name = GM_info.script.name.toString(); // Name of userscript
@@ -271,6 +280,10 @@ const distanceMeasureState = {
   lineContext: null,
 };
 const layoutThemeOptions = {
+  "glass": "Floating Glass",
+  "atlas": "Survey Map",
+  "blocks": "Color Blocks",
+  "console": "Console",
   "classic": "Classic",
   "white": "White",
   "pink": "Pink",
@@ -1877,6 +1890,8 @@ const applyLayoutTheme = (value) => {
   // Floating windows live outside #bm-overlay, so the "wplace" theme's shape rules key off a page
   // flag on <body>. Not `bm-` prefixed: the CSS mangler would rename it in the stylesheet only.
   setPageFlag('data-rm-layout-theme', nextTheme);
+  // overlayModern.css: the layout shared by every theme except "wplace", which copies wplace's own.
+  setPageFlag('data-rm-modern', nextTheme !== 'wplace');
   syncSiteSkin(); // the Halloween layout theme also skins wplace's UI
   applyWplaceThemeState();
   const notificationContainer = document.getElementById('bm-notification-container');
@@ -1884,6 +1899,9 @@ const applyLayoutTheme = (value) => {
     notificationContainer.dataset.layoutTheme = nextTheme;
   }
   applyCustomThemeVars(nextTheme);
+  const themeSelect = document.getElementById('bm-layout-theme');
+  if (themeSelect) themeSelect.value = nextTheme;
+  syncThemePicker(themeSelect);
   document.dispatchEvent(new CustomEvent('bm-layout-theme-changed', { detail: { layoutTheme: nextTheme } }));
 };
 
@@ -2050,6 +2068,21 @@ const balanceUiFont = (normalized, file, family) => {
       faceStyle.textContent = buildBalancedFontFaceCss(UI_FONT_BALANCED_FAMILY, url, metrics);
       document.body?.style.setProperty('--rm-ui-font', `"${UI_FONT_BALANCED_FAMILY}", ${family}`);
     }
+  });
+};
+
+/** Redraws the font chips in the settings from the stored choice. */
+const refreshFontPicker = () => {
+  const label = document.getElementById('rm-font-label');
+  if (label) label.textContent = t('settings.font.label');
+  syncFontPicker(document.getElementById('rm-font-picker'), {
+    t,
+    font: templateManager?.getUiFont?.(),
+    onPick: async (font) => {
+      await templateManager.setUiFont(font);
+      applyUiFont(font, font.source === 'file' ? await loadUiFontFile() : null);
+      refreshFontPicker();
+    },
   });
 };
 
@@ -5203,6 +5236,7 @@ let overlayResizeCleanup = null;
 function applyOverlaySize(overlay, size) {
   const width = Number(size?.width) || 0;
   const height = Number(size?.height) || 0;
+  overlayWantedHeight = height;
   overlay.classList.toggle('bm-overlay-resized', width > 0);
   if (width > 0) overlay.style.setProperty('--bm-overlay-width', `${Math.round(width)}px`);
   else overlay.style.removeProperty('--bm-overlay-width');
@@ -5211,53 +5245,46 @@ function applyOverlaySize(overlay, size) {
   fitOverlayListsToHeight(overlay);
 }
 
-const OVERLAY_LIST_BASE_HEIGHT = 125;
+const OVERLAY_LIST_BASE_HEIGHT = 156;
 
-/** Hand the height a resized overlay has over its content to the scrolling lists — templates
- * first, then colours, each only up to what its content needs — instead of leaving it empty.
+// The height the user dragged to. The overlay itself may be shorter: it never outgrows its content.
+let overlayWantedHeight = 0;
+
+/** Hand the height a resized overlay has over its content to the scrolling lists, each only up to
+ * what its content needs. Once nothing is left to show, the overlay stops growing: stretching a
+ * section further would only add empty space. It grows on to the chosen height as content arrives.
  * @param {HTMLElement} overlay
  */
 function fitOverlayListsToHeight(overlay) {
   const lists = ['bm-templatefilter-list', 'bm-colorfilter-list']
     .map((id) => document.getElementById(id))
     .filter(Boolean);
-  for (const list of lists) {
-    list.style.maxHeight = `${OVERLAY_LIST_BASE_HEIGHT}px`;
-    list.style.minHeight = '';
-  }
+  // These two keep their own default heights, which the stylesheet sets per theme.
+  const styledLists = ['bm-user_setting-list', 'bm-chat-messages']
+    .map((id) => document.getElementById(id))
+    .filter((list) => list && overlay.contains(list));
+  for (const list of lists) list.style.maxHeight = `${OVERLAY_LIST_BASE_HEIGHT}px`;
+  for (const list of styledLists) list.style.removeProperty('--rm-list-height');
 
-  const height = Number(templateManager.getOverlaySize()?.height) || 0;
-  const target = parseFloat(overlay.style.getPropertyValue('--bm-overlay-height')) || height;
+  const target = overlayWantedHeight;
   if (!(target > 0) || overlay.classList.contains('bm-overlay-minimized') || isMobileLayout()) return;
 
-  // Natural height with the lists at their base size, measured by briefly letting it be auto.
+  // Natural height with the lists at their base size.
   overlay.style.setProperty('--bm-overlay-height', 'auto');
   let spare = target - overlay.getBoundingClientRect().height;
-  overlay.style.setProperty('--bm-overlay-height', `${Math.round(target)}px`);
 
-  const openLists = lists.filter((list) => list.closest('details')?.open !== false);
-  const grants = new Map();
-  for (const list of openLists) {
+  for (const list of [...lists, ...styledLists]) {
     if (spare <= 0) break;
+    if (list.closest('details')?.open === false) continue;
     const need = list.scrollHeight - list.clientHeight;
     if (need <= 0) continue;
     const give = Math.min(spare, need);
-    grants.set(list, give);
+    const height = `${Math.floor(list.getBoundingClientRect().height + give)}px`;
+    if (styledLists.includes(list)) list.style.setProperty('--rm-list-height', height);
+    else list.style.maxHeight = height;
     spare -= give;
   }
-  // Whatever is still left would show as an empty band under the footer; stretch the first open
-  // list (templates, or colours when templates is collapsed) over it instead.
-  if (spare > 0 && openLists.length) {
-    const filler = openLists[0];
-    const current = grants.get(filler) ?? 0;
-    // A list shorter than the base height grows from its own height, not from the cap.
-    const base = Math.min(OVERLAY_LIST_BASE_HEIGHT, filler.getBoundingClientRect().height);
-    grants.set(filler, current + spare);
-    filler.style.minHeight = `${Math.floor(base + current + spare)}px`;
-  }
-  for (const [list, give] of grants) {
-    list.style.maxHeight = `${OVERLAY_LIST_BASE_HEIGHT + Math.floor(give)}px`;
-  }
+  if (spare <= 0) overlay.style.setProperty('--bm-overlay-height', `${Math.round(target)}px`);
 }
 
 /** Adds a bottom-right grip for resizing the main overlay; double-click it to reset.
@@ -5310,13 +5337,16 @@ function initOverlayResize() {
     refitFrame = requestAnimationFrame(() => { refitFrame = 0; fitOverlayListsToHeight(overlay); });
   };
   const contentObserver = new MutationObserver(scheduleRefit);
-  for (const id of ['bm-templatefilter-list', 'bm-colorfilter-list']) {
+  for (const id of ['bm-templatefilter-list', 'bm-colorfilter-list', 'bm-chat-messages']) {
     const list = document.getElementById(id);
     if (list) contentObserver.observe(list, { childList: true, subtree: true });
   }
   overlay.addEventListener('toggle', scheduleRefit, true); // <details> open/close; doesn't bubble
   window.addEventListener('resize', scheduleRefit);
   document.addEventListener('bm-overlay-minimized-changed', scheduleRefit);
+  document.addEventListener('bm-layout-theme-changed', scheduleRefit); // row heights differ per theme
+  document.addEventListener('bm-status-shape-changed', scheduleRefit);
+  document.addEventListener('rm-settings-filtered', scheduleRefit);
 
   let resizing = null;
   const onPointerDown = (event) => {
@@ -5373,6 +5403,9 @@ function initOverlayResize() {
     window.removeEventListener('resize', scheduleRefit);
     document.removeEventListener('bm-overlay-minimized-changed', schedulePlace);
     document.removeEventListener('bm-overlay-minimized-changed', scheduleRefit);
+    document.removeEventListener('bm-layout-theme-changed', scheduleRefit);
+    document.removeEventListener('bm-status-shape-changed', scheduleRefit);
+    document.removeEventListener('rm-settings-filtered', scheduleRefit);
     if (frame) cancelAnimationFrame(frame);
     if (refitFrame) cancelAnimationFrame(refitFrame);
     grip.remove();
@@ -5452,6 +5485,7 @@ const { openCustomThemeEditor } = createCustomThemeUi({
     }
     await templateManager?.setUiFont?.(normalized);
     applyUiFont(normalized);
+    refreshFontPicker();
   },
 });
 
@@ -5549,7 +5583,7 @@ const {
   loadLiveRegionImageDataForFlagMask,
   testCanvasSize,
 });
-// The template bot (wplacetgbot) the remote templates come from: sign-in and "Update in bot".
+// The template bot the remote templates come from: sign-in and "Update in bot".
 const BOT_API_BASE_URL = 'https://wplace.zaebal.me/wplacebot/api';
 const botAccount = createBotAccount({
   t,
@@ -5559,7 +5593,41 @@ const botAccount = createBotAccount({
   makePanelDraggable,
   registerFloatingPanel,
 });
+/** Pulls the subscribed streams' templates, as the sync button does. Several quick edits in "My
+ * streams" end in one sync. The server copies the bot's streams every ten seconds, so it waits longer. */
+let streamsSyncTimer = null;
+const syncStreamsSoon = () => {
+  clearTimeout(streamsSyncTimer);
+  streamsSyncTimer = setTimeout(() => {
+    templateSync.syncTemplatesFromServer({
+      onStatus: (message) => overlayMain.handleDisplayStatus(message, { quiet: true }),
+      onError: (message) => overlayMain.handleDisplayError(message),
+      syncToggleList: () => window.syncToggleList?.(),
+      buildTemplateFilterList: () => window.buildTemplateFilterList?.(),
+      buildColorFilterList: () => window.buildColorFilterList?.(),
+    }).catch(() => {}); // already reported in the sync helper
+  }, 14000);
+};
+const { openStreams } = createStreamsUi({
+  t,
+  botAccount,
+  getSubscribed: () => templateManager.getTemplateSyncStreams(),
+  setSubscribed: async (streams) => {
+    const before = templateManager.getTemplateSyncStreams();
+    await templateManager.setTemplateSyncStreams(streams);
+    const now = templateManager.getTemplateSyncStreams();
+    const input = document.getElementById('bm-template-sync-streams');
+    if (input) input.value = now.join(', ');
+    if (now.some((stream) => !before.includes(stream))) syncStreamsSoon();
+  },
+  fetchTemplateNames: () => templateSync.fetchRemoteTemplateNames(),
+  onStreamChanged: syncStreamsSoon,
+  applyOverlayVarsToFloatingElement,
+  makePanelDraggable,
+  registerFloatingPanel,
+});
 const {
+  fetchArchiveTemplateVersions,
   openArchiveTemplateBuilder,
   startArchiveTemplatePointCapture,
   cancelArchiveTemplatePointCapture,
@@ -5589,9 +5657,47 @@ const {
   consoleWarn,
   downloadTemplateImageBlob,
 });
+const archiveMode = createArchiveMode({
+  t,
+  getLanguage: () => currentLayoutLanguage,
+  fetchVersions: (force) => fetchArchiveTemplateVersions(TEMPLATE_ARCHIVE_BASE_URL, force),
+  applyOverlayVars: applyOverlayVarsToFloatingElement,
+  buildArchiveUrl: () => buildArchiveUrl(),
+  onError: (message) => overlayMain.handleDisplayError(message),
+  onEnter: () => {
+    // Both wait for a click on the map, which the mode takes away.
+    if (isArchiveTemplatePointCaptureActive()) cancelArchiveTemplatePointCapture(t('dialog.archive.capture.cancelled'));
+    if (distanceMeasureState.active) setDistanceToolActive(false, overlayMain);
+  },
+});
 apiManager.onCoordsUpdated = (rawCoords) => {
   handleDistanceToolCoordsUpdate(rawCoords);
   handleArchiveTemplatePointCapture(rawCoords);
+};
+
+/** Whether a loaded template whose name `matches` accepts has a pixel at `coords`. It counts while it is
+ * switched off too: the art is on the map either way. */
+const isPixelOfTemplate = async ([tileX, tileY, px, py], matches) => {
+  for (const template of templateManager.templatesArray ?? []) {
+    if (!matches(template.displayName) && !matches(template.remoteName)) continue;
+    for (const tileKey of template.getChunkKeys()) {
+      const [tx, ty, cx = 0, cy = 0] = tileKey.split(',').map(Number);
+      if (tx !== tileX || ty !== tileY || px < cx || py < cy) continue;
+      // Not decodeStoredChunkSamples: a chunk still stored as a PNG has to be read first.
+      const samples = await template.getChunkSamples(tileKey, { memorySaving: true }).catch(() => null);
+      for (let s = 0; s < (samples?.count ?? 0); s++) {
+        if (samples.x[s] !== px - cx || samples.y[s] !== py - cy) continue;
+        if (samples.a[s] >= 64 || (samples.flags[s] & 1) !== 0) return true;
+        break;
+      }
+    }
+  }
+  return false;
+};
+
+apiManager.onPixelOpened = async (coords, painterId) => {
+  const reaction = await pickReaction(pixelEffectsStore.getReactions(), painterId, (matches) => isPixelOfTemplate(coords, matches));
+  if (reaction) playReaction(reaction);
 };
 
 overlayMain.setApiManager(apiManager); // Sets the API manager
@@ -5606,7 +5712,8 @@ const templateSync = createTemplateSync({
   templateUpdatePollMs: TEMPLATE_UPDATE_POLL_MS,
   remoteFlagsRefreshMs: REMOTE_FLAGS_REFRESH_MS,
   buildTemplateFilterList: () => window.buildTemplateFilterList?.(),
-  autoSyncOnStatus: (message) => overlayMain.handleDisplayStatus(message),
+  // Mostly the update check that runs every half minute: not worth waking anyone for.
+  autoSyncOnStatus: (message) => overlayMain.handleDisplayStatus(message, { quiet: true }),
   autoSyncOnError: (message) => overlayMain.handleDisplayError(message),
   autoSyncSyncToggleList: () => window.syncToggleList?.(),
   autoSyncBuildTemplateFilterList: () => window.buildTemplateFilterList?.(),
@@ -7215,7 +7322,12 @@ function readTemplateJumpCamera() {
     return null;
   }
 }
-async function jumpToNextUnpaintedTemplatePixel(options = null) {
+/** Lists the search as a task when it takes long enough to notice. */
+function jumpToNextUnpaintedTemplatePixel(options = null) {
+  return runTask('status.task.jump', {}, () => runTemplatePixelJump(options));
+}
+
+async function runTemplatePixelJump(options = null) {
   if (isJumpToNextTemplatePixelRunning) {
     lastTemplateJumpReport = { jumped: false, reason: 'another jump is running' };
     return;
@@ -8076,25 +8188,6 @@ const replaceSelectOptions = (select, entries, selectedValue = null) => {
   }
 };
 
-const syncTemplateStreamsHelpLanguage = () => {
-  const help = document.getElementById('bm-template-streams-help');
-  if (!help) return;
-  help.textContent = '';
-  const beta = document.createElement('b');
-  beta.textContent = t('settings.templateStreams.helpPrefix');
-  help.appendChild(beta);
-  help.append(t('settings.templateStreams.helpBody'));
-  const link = document.createElement('a');
-  link.href = 'https://t.me/rusmarble_bot';
-  link.textContent = '@rusmarble_bot';
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  link.style.color = 'var(--bm-link, #8ecbff)';
-  link.style.textDecoration = 'underline';
-  help.appendChild(link);
-  help.append('.');
-};
-
 const getNextPixelPluralSuffix = (count) => {
   const numeric = Math.abs(Number(count));
   if (currentLayoutLanguage !== 'ru') {
@@ -8144,17 +8237,7 @@ const syncNextLevelRowLanguage = () => {
   plural.textContent = getNextPixelPluralSuffix(numeric);
 };
 
-const syncStatusBoxLanguage = () => {
-  const statusBox = document.getElementById(overlayMain.outputStatusId);
-  if (!(statusBox instanceof HTMLTextAreaElement)) return;
-  statusBox.placeholder = t('status.placeholder', { version });
-  const currentText = String(statusBox.value || statusBox.textContent || '');
-  const match = currentText.match(/^(Status|Статус|Error|Ошибка):\s*(.*)$/s);
-  if (!match) return;
-  const [, prefix, message] = match;
-  const nextPrefix = /error|ошибка/i.test(prefix) ? t('error.label') : t('status.label');
-  statusBox.value = `${nextPrefix}: ${message}`;
-};
+const syncStatusBoxLanguage = () => setStatusLanguage(t, version);
 
 const syncChatStaticLanguage = () => {
   const banTypeSelect = document.getElementById('bm-chat-ban-type');
@@ -8259,7 +8342,6 @@ const applyLayoutLanguage = (value = null) => {
   if (overlayElement) {
     overlayElement.classList.toggle('bm-layout-language-ru', currentLayoutLanguage === 'ru');
   }
-  overlayMain.setStatusLabels({ status: t('status.label'), error: t('error.label') });
   syncOverlayBrandLanguage();
   ext.onLanguageChanged({ language: currentLayoutLanguage, host: hostContext });
 
@@ -8272,7 +8354,8 @@ const applyLayoutLanguage = (value = null) => {
   if (templateStreamsLabel) templateStreamsLabel.textContent = t('settings.templateStreams.label');
   const templateStreamsInput = document.getElementById('bm-template-sync-streams');
   if (templateStreamsInput) templateStreamsInput.placeholder = t('settings.templateStreams.placeholder');
-  syncTemplateStreamsHelpLanguage();
+  const openStreamsButton = document.getElementById('rm-open-streams');
+  if (openStreamsButton) openStreamsButton.textContent = t('settings.streams.open');
   const layoutThemeLabel = document.getElementById('bm-layout-theme-label');
   if (layoutThemeLabel) layoutThemeLabel.textContent = t('settings.layoutTheme.label');
   replaceSelectOptions(
@@ -8280,6 +8363,8 @@ const applyLayoutLanguage = (value = null) => {
     Object.keys(layoutThemeOptions).map((valueKey) => [valueKey, getLayoutThemeLabel(valueKey)]),
     normalizeLayoutTheme(templateManager.getLayoutTheme())
   );
+  syncThemePicker(document.getElementById('bm-layout-theme'));
+  refreshFontPicker();
   setCheckboxLabelText('bm-theme-override-enabled', t('settings.themeOverride.label'));
   setCheckboxLabelText('bm-show-zoom-buttons', t('settings.showIntegerZoomButtons'));
   const defaceDisplayLabel = document.getElementById('bm-deface-display-label');
@@ -8295,6 +8380,18 @@ const applyLayoutLanguage = (value = null) => {
   setCheckboxLabelText('bm-chat-enabled', t('settings.enableChat'));
   setCheckboxLabelText('bm-map-comments-enabled', t('settings.enableMapComments'));
   setCheckboxLabelText('bm-progress-bar-enabled', t('settings.showProgressBar'));
+  setCheckboxLabelText('rm-wide-palette-enabled', t('settings.widePalette'));
+  setCheckboxLabelText('bm-safe-mode-enabled', t('settings.safeMode'));
+  setCheckboxLabelText('bm-archive-background-enabled', t('settings.archiveBackground'));
+  setCheckboxLabelText('bm-hide-alliance-hq', t('settings.hideAllianceHq'));
+  for (const [row, key] of [['pixel-effects', 'pixelEffects']]) {
+    const label = document.getElementById(`rm-${row}-label`);
+    if (label) label.textContent = t(`settings.${key}.label`);
+    const button = document.getElementById(`rm-${row}-open`);
+    if (!button) continue;
+    button.textContent = t(`settings.${key}.open`);
+    button.title = t(`settings.${key}.title`);
+  }
   setCheckboxLabelText('bm-hide-user-droplets', t('settings.hideDroplets'));
   setCheckboxLabelText('bm-hide-user-nextlevel', t('settings.hideNextLevel'));
   setCheckboxLabelText('bm-status-hidden', t('settings.hideStatusDisplay'));
@@ -8324,6 +8421,7 @@ const applyLayoutLanguage = (value = null) => {
   setCheckboxLabelText('bm-gpu-overlay-enabled', t('settings.gpuOverlay'));
   if (overlayResizeGrip) overlayResizeGrip.title = t('overlay.resizeTitle');
   setCheckboxLabelText('bm-debug-logs-enabled', t('settings.debugLogs'));
+  arrangeSettings(t);
 
   setSummaryText('bm-contain-colorfilter', t('section.colors'));
   const colorSortLabel = document.getElementById('bm-color-sort-label');
@@ -8486,7 +8584,7 @@ async function buildOverlayMain() {
             const enableButton = document.querySelector('#bm-button-enable');
             const disableButton = document.querySelector('#bm-button-disable');
             const coordInputs = document.querySelectorAll('#bm-contain-coords input');
-            const statusTextbox = document.getElementById(instance.outputStatusId); // Status log textarea for user feedback
+            const statusTextbox = document.getElementById(instance.outputStatusId); // Status box: tasks and messages
             
             // Pre-restore original dimensions when switching to maximized state
             // This ensures smooth transition and prevents layout issues
@@ -8688,6 +8786,9 @@ async function buildOverlayMain() {
           element.dataset.role = 'charge-count';
         }).buildElement()
       .buildElement()
+      .addDiv({'id': 'bm-charge-gauge'}, (_, element) => {
+        element.setAttribute('aria-hidden', 'true'); // The numbers above say the same
+      }).buildElement()
       .addP({'id': 'bm-user-suspend', 'style': 'display: none;'}, (_, element) => {
         element.setAttribute('aria-live', 'polite');
       })
@@ -8729,7 +8830,7 @@ async function buildOverlayMain() {
       // .addButtonHelp({'title': 'Controls the website as if it were possessed.'}).buildElement()
       // .addBr().buildElement()
       .addDiv({'id': 'bm-contain-coords'})
-        .addButton({'id': 'bm-button-coords', 'className': 'bm-help', 'style': 'margin-top: 0;', 'innerHTML': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 6"><circle cx="2" cy="2" r="2"></circle><path d="M2 6 L3.7 3 L0.3 3 Z"></path><circle cx="2" cy="2" r="0.7" fill="white"></circle></svg></svg>'},
+        .addButton({'id': 'bm-button-coords', 'className': 'bm-help', 'style': 'margin-top: 0;', 'innerHTML': uiIcon('pin')},
           (instance, button) => {
             button.onclick = () => {
               const coords = instance.apiManager?.coordsTilePixel; // Retrieves the coords from the API manager
@@ -8788,7 +8889,7 @@ async function buildOverlayMain() {
           input.addEventListener('input', handler);
           input.addEventListener('change', handler);
         }).buildElement()
-        .addButton({'id': 'bm-button-teleport', 'className': 'bm-help', 'style': 'margin-top: 0;', 'innerHTML': '✈️', 'title': t('coords.teleportTitle')},
+        .addButton({'id': 'bm-button-teleport', 'className': 'bm-help', 'style': 'margin-top: 0;', 'innerHTML': uiIcon('teleport'), 'title': t('coords.teleportTitle')},
           (instance, button) => {
             button.onclick = () => {
               teleportCoords();
@@ -8825,8 +8926,8 @@ async function buildOverlayMain() {
       themeList,
       openCustomThemeEditor,
       openPixelEffectsEditor,
-      openBotAccount: () => window.bmOpenBotAccount?.(),
       createBotAccountLine: () => botAccount.createAccountLine(),
+      openStreams,
       outputStatusId: overlayMain.outputStatusId,
       t,
     });
@@ -8984,7 +9085,6 @@ async function buildOverlayMain() {
               try {
                 if (createMode === TEMPLATE_CREATE_MODE_REMOTE_NAME) {
                   const remoteTemplateConfig = await openRemoteTemplateBuilder({
-                    configuredStreams: templateManager.getTemplateSyncStreams?.() ?? [DEFAULT_REMOTE_TEMPLATE_STREAM],
                     fetchSuggestedNames: () => templateSync.fetchRemoteTemplateNames(),
                   });
                   if (!remoteTemplateConfig?.templateName) {
@@ -9007,6 +9107,7 @@ async function buildOverlayMain() {
                     onExisting: ({ warning }) => { remoteTemplateExistedWarning = warning; },
                   });
                   if (createdTemplate) {
+                    window.bmRevealTemplate?.(createdTemplate);
                     instance.handleDisplayStatus(
                       remoteTemplateExistedWarning
                         ?? `Template "${trimmedRemoteTemplateName}" added and tracked for remote updates.`
@@ -9103,7 +9204,7 @@ async function buildOverlayMain() {
 
                 if (sourceIsUploadedImage && sourceFile) {
                   try {
-                    const otherScan = await detectTemplateImageOtherColors(sourceFile);
+                    const otherScan = await runTask('status.task.scan', {}, () => detectTemplateImageOtherColors(sourceFile));
                     if (otherScan.skipped) {
                       const pixelCountText = new Intl.NumberFormat().format(otherScan.pixelCount || 0);
                       instance.handleDisplayStatus(
@@ -9172,6 +9273,7 @@ async function buildOverlayMain() {
                           }
                         );
                         instance.handleDisplayStatus('Converted non-palette colors and recreated the template.');
+                        window.bmRevealTemplate?.(recreatedTemplate);
                         return recreatedTemplate;
                       } catch (error) {
                         consoleWarn('Failed to convert and recreate template after creation.', error);
@@ -9187,6 +9289,7 @@ async function buildOverlayMain() {
                 } else {
                   instance.handleDisplayStatus('Template created. Rendering visible crosses...');
                 }
+                window.bmRevealTemplate?.(createdTemplate);
                 return createdTemplate;
               } finally {
                 createFlowBusy = false;
@@ -9237,10 +9340,13 @@ async function buildOverlayMain() {
                 input.click();
                 return;
               }
+              // The menu takes the focus back as it closes, right after this event: the window that opens
+              // must come later, or its first input loses the focus.
+              await new Promise((resolve) => setTimeout(resolve, 0));
               await runTemplateCreationFlow({ mode: nextMode });
             });
           }).buildElement()
-          .addButton({'id': 'bm-button-sync-templates', 'textContent': '🔄', 'title': t('templates.syncTitle')}, (instance, button) => {
+          .addButton({'id': 'bm-button-sync-templates', 'innerHTML': uiIcon('sync'), 'title': t('templates.syncTitle')}, (instance, button) => {
             button.style.position = 'relative';
             button.style.overflow = 'visible';
             const badge = document.createElement('span');
@@ -9251,7 +9357,7 @@ async function buildOverlayMain() {
             button.onclick = async () => {
               try {
                 await templateSync.syncTemplatesFromServer({
-                  onStatus: (message) => instance.handleDisplayStatus(message),
+                  onStatus: (message) => instance.handleDisplayStatus(message, { quiet: true }), // the task row shows it
                   onError: (message) => instance.handleDisplayError(message),
                   syncToggleList: () => window.syncToggleList?.(),
                   buildTemplateFilterList: () => window.buildTemplateFilterList?.(),
@@ -9300,9 +9406,11 @@ async function buildOverlayMain() {
           .buildElement()
         .buildElement()
       // Status
-      .addTextarea({'id': overlayMain.outputStatusId, 'placeholder': t('status.placeholder', { version }), 'readOnly': true}, (instance, textarea) => {
+      .addDiv({'id': overlayMain.outputStatusId}, (instance, statusBox) => {
+        setStatusLanguage(t, version);
+        mountStatusBoard(statusBox);
         if (templateManager.isStatusHidden()) {
-          textarea.style.display = 'none';
+          statusBox.style.display = 'none';
         }
       }).buildElement()
       .addDiv({'id': 'bm-contain-buttons-action'})
@@ -9310,13 +9418,13 @@ async function buildOverlayMain() {
           // .addButton({'id': 'bm-button-teleport', 'className': 'bm-help', 'textContent': '✈'}).buildElement()
           // .addButton({'id': 'bm-button-favorite', 'className': 'bm-help', 'innerHTML': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><polygon points="10,2 12,7.5 18,7.5 13.5,11.5 15.5,18 10,14 4.5,18 6.5,11.5 2,7.5 8,7.5" fill="white"></polygon></svg>'}).buildElement()
           // .addButton({'id': 'bm-button-templates', 'className': 'bm-help', 'innerHTML': '🖌'}).buildElement()
-          .addButton({'id': 'bm-button-convert', 'className': 'bm-help', 'innerHTML': '<span class="bm-action-icon" aria-hidden="true">🎨</span>', 'title': t('action.colorConverter')}, 
+          .addButton({'id': 'bm-button-convert', 'className': 'bm-help', 'innerHTML': '<span class="bm-action-icon" aria-hidden="true">' + uiIcon('palette') + '</span>', 'title': t('action.colorConverter')}, 
             (instance, button) => {
             button.addEventListener('click', () => {
               window.open('https://pepoafonso.github.io/color_converter_wplace/', '_blank', 'noopener noreferrer');
             });
           }).buildElement()
-          .addButton({'id': 'bm-button-distance', 'className': 'bm-help', 'innerHTML': '<span class="bm-action-icon" aria-hidden="true">📏</span>', 'title': t('distance.button.off')},
+          .addButton({'id': 'bm-button-distance', 'className': 'bm-help', 'innerHTML': '<span class="bm-action-icon" aria-hidden="true">' + uiIcon('ruler') + '</span>', 'title': t('distance.button.off')},
             (instance, button) => {
             button.onclick = () => {
               setDistanceToolActive(!distanceMeasureState.active, instance);
@@ -9329,13 +9437,13 @@ async function buildOverlayMain() {
             });
             syncDistanceToolUi();
           }).buildElement()
-          .addButton({'id': 'bm-button-archive', 'className': 'bm-help', 'innerHTML': '<span class="bm-action-icon" aria-hidden="true">🕰️</span>', 'title': t('action.archive')},
+          .addButton({'id': 'bm-button-archive', 'className': 'bm-help', 'innerHTML': '<span class="bm-action-icon" aria-hidden="true">' + uiIcon('history') + '</span>', 'title': t('action.archive')},
             (instance, button) => {
             button.addEventListener('click', () => {
-              window.open(buildArchiveUrl(), '_blank', 'noopener noreferrer');
+              archiveMode.enter();
             });
           }).buildElement()
-          .addButton({'id': 'bm-button-website', 'className': 'bm-help', 'innerHTML': '<span class="bm-action-icon" aria-hidden="true">🌐</span>', 'title': t('action.website')},
+          .addButton({'id': 'bm-button-website', 'className': 'bm-help', 'innerHTML': '<span class="bm-action-icon" aria-hidden="true">' + uiIcon('globe') + '</span>', 'title': t('action.website')},
             (instance, button) => {
             button.addEventListener('click', () => {
               window.open('https://t.me/ruswplace', '_blank', 'noopener noreferrer');
@@ -9348,6 +9456,7 @@ async function buildOverlayMain() {
       .buildElement()
     .buildElement()
   .buildOverlay(document.body);
+  arrangeSettings(t);
   initProfiler();
 
   // Console-reachable diagnostics. Must hang off document.head: @grant sandboxes the userscript
@@ -9623,7 +9732,7 @@ async function buildOverlayMain() {
   const REMOTE_TEMPLATE_KEYS = [
     'remoteName', 'remoteManual', 'remoteStream', 'remoteCoords', 'remoteUpdatedAt', 'remoteImageUpdatedAt',
     'remoteFlagsCheckedAt', 'remoteFlagsCheckedAtLocal', 'remoteFlagsAppliedAt', 'remoteToTop', 'remoteToTopAt',
-    'remoteHighlighted', 'remoteHighlightedAt', 'remoteOrder', 'remotePaletteRebuiltFor',
+    'remoteHighlighted', 'remoteHighlightedAt', 'remoteOrder', 'remotePaletteRebuiltFor', 'remoteListed',
   ];
   const detachRemoteTemplate = (template) => {
     if (!template || !isTemplateRemote(template)) return false;
@@ -9672,33 +9781,6 @@ async function buildOverlayMain() {
     }
     return true;
   };
-  /** Settings → bot account: sign in, then pick any template to update in the bot. */
-  const openBotAccountFromSettings = () => {
-    const templates = (templateManager.templatesArray ?? [])
-      .filter((template) => template?.storageKey)
-      .map((template) => ({
-        id: template.storageKey,
-        label: `${template.displayName}${isTemplateRemote(template) ? ` (${t('templates.badgeRemote')})` : ''}`,
-      }));
-    return botAccount.openUpdateDialog({
-      templates,
-      resolveTemplate: (storageKey) => {
-        const template = (templateManager.templatesArray ?? []).find((entry) => entry?.storageKey === storageKey);
-        if (!template) return null;
-        const templateStore = templateManager.templatesJSON?.templates?.[template.storageKey] ?? {};
-        return {
-          templateName: template.remoteName || templateStore.remoteName || templateStore.remoteDetached?.name || template.displayName || '',
-          coords: template.coords,
-          mode: isTemplateRemote(template) ? 'position' : 'image',
-          getLocalImage: async () => (await createTemplateImageBlob(template)).blob,
-        };
-      },
-    }).then((result) => {
-      if (result) overlayMain.handleDisplayStatus(t('templates.bot.done', { name: result.template?.name ?? '' }));
-      return result;
-    });
-  };
-  window.bmOpenBotAccount = openBotAccountFromSettings;
   function isTemplateRemote(template) {
     if (!template) return false;
     const templateStore = templateManager.templatesJSON?.templates?.[template.storageKey] ?? {};
@@ -9985,7 +10067,7 @@ async function buildOverlayMain() {
         return;
       }
       try {
-        const result = await downloadTemplateImage(activeTemplate);
+        const result = await runTask('status.task.download', { name: activeTemplate.displayName }, () => downloadTemplateImage(activeTemplate));
         overlayMain.handleDisplayStatus(`Downloaded "${activeTemplate.displayName}" as ${result.fileName}.`);
       } catch (error) {
         consoleWarn('Failed to download template image.', error);
@@ -10398,7 +10480,7 @@ async function buildOverlayMain() {
     const hasGhost = await createTemplatePositionGhost(template);
     buildTemplateFilterList();
     overlayMain.handleDisplayStatus(hasGhost
-      ? `Positioning "${template.displayName}". Drag it on the map, then press ✅ to apply.`
+      ? `Positioning "${template.displayName}". Drag it on the map, then press the check mark to apply.`
       : `Positioning "${template.displayName}". Drag it on the map (preview unavailable).`);
     return true;
   };
@@ -10666,6 +10748,8 @@ async function buildOverlayMain() {
   };
   window.scheduleProgressUiRefresh = scheduleProgressUiRefresh;
 
+  // One formatter for both lists: toLocaleString() looks its locale up again on every call.
+  const countFormat = new Intl.NumberFormat();
   const buildColorFilterList = (progressSnapshot = null) => {
     const listContainer = document.querySelector('#bm-colorfilter-list');
     const toggleStatus = templateManager.getPaletteToggledStatus();
@@ -10744,11 +10828,11 @@ async function buildOverlayMain() {
 
       const remainingCount = Math.max(0, totalCount - paintedCount);
       if (sortByParts[0] === "remaining" || (hideCompleted && sortByParts[0] !== "painted")) {
-        const remainingLabelText = remainingCount.toLocaleString();
+        const remainingLabelText = countFormat.format(remainingCount);
         label.textContent = `${colorName} • ${remainingLabelText} ${t('colors.leftSuffix')}`;
       } else {
-        const labelText = totalCount.toLocaleString();
-        const paintedLabelText = paintedCount.toLocaleString();
+        const labelText = countFormat.format(totalCount);
+        const paintedLabelText = countFormat.format(paintedCount);
         label.textContent = `${colorName} • ${paintedLabelText} / ${labelText}`;
       }
 
@@ -10826,6 +10910,50 @@ async function buildOverlayMain() {
   // level keydown/pointerdown listeners outlive the DOM node they belong to.
   let armedDeleteDisarm = null;
 
+  /** Added by name and not in a stream the user follows: shown as the user's own pick, outside the streams. */
+  const isStandaloneRemote = (template, store = {}) => {
+    if (!(template?.remoteManual === true || store.remoteManual === true)) return false;
+    if (store.remoteListed !== true) return true;
+    const followed = templateManager.getTemplateSyncStreams();
+    return !followed.includes('all') && !followed.includes(getTemplateRemoteStream(template));
+  };
+  // The template just added: {key, since}. The list is rebuilt several times right after an add, so
+  // every rebuild within TEMPLATE_REVEAL_MS shows its row again.
+  const TEMPLATE_REVEAL_MS = 2500;
+  let revealedTemplate = null;
+  const showRevealedTemplate = () => {
+    if (!revealedTemplate) return;
+    const elapsed = performance.now() - revealedTemplate.since;
+    if (elapsed > TEMPLATE_REVEAL_MS) { revealedTemplate = null; return; }
+    const template = (templateManager.templatesArray ?? []).find((entry) => entry.storageKey === revealedTemplate.key);
+    const list = document.querySelector('#bm-templatefilter-list');
+    const row = template && list?.querySelector(`[data-sort-id="${template.sortID}"]`);
+    if (!row) return;
+    for (let node = row.parentElement; node && node.id !== 'bm-overlay'; node = node.parentElement) {
+      if (node.tagName === 'DETAILS') node.open = true;
+    }
+    // The list, then whatever it scrolls in: on phones the whole panel scrolls, and the list can be
+    // below its edge.
+    for (let box = list; box; box = box.id === 'bm-overlay' ? null : box.parentElement) {
+      if (box.scrollHeight <= box.clientHeight || !/auto|scroll/.test(getComputedStyle(box).overflowY)) continue;
+      const view = box.getBoundingClientRect();
+      const rowBox = row.getBoundingClientRect();
+      if (box !== list && rowBox.top >= view.top && rowBox.bottom <= view.bottom) continue;
+      box.scrollTop += rowBox.top - view.top - (view.height - rowBox.height) / 2;
+    }
+    row.classList.add('rm-template-added');
+    row.style.animationDelay = `${-Math.round(elapsed)}ms`;
+    // Never out of a field the user has moved on to.
+    if (!document.activeElement?.matches('input:not([type="checkbox"]), textarea, [contenteditable="true"]')) {
+      row.querySelector('input[type="checkbox"]')?.focus({ preventScroll: true });
+    }
+  };
+  /** Scrolls the list to a template the user has just added, and marks its row for a moment. */
+  window.bmRevealTemplate = (template) => {
+    if (!template?.storageKey) return;
+    revealedTemplate = { key: template.storageKey, since: performance.now() };
+    buildTemplateFilterList();
+  };
   const buildTemplateFilterList = (progressSnapshot = null) => {
     ext.onTemplateListBuild({ progressSnapshot, host: hostContext });
     armedDeleteDisarm?.();
@@ -10843,6 +10971,15 @@ async function buildOverlayMain() {
       exitTemplatePositionEdit();
     }
 
+    // Rows out of sight are not laid out (overlayModern.css). Each new row starts at the height of the
+    // one it replaces, or a scrolled list would jump on every refresh.
+    const rowHeights = new Map([...listContainer.querySelectorAll('[data-sort-id]')]
+      .map((row) => {
+        const style = getComputedStyle(row);
+        const frame = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+          .reduce((sum, side) => sum + (parseFloat(style[side]) || 0), 0);
+        return [row.dataset.sortId, row.getBoundingClientRect().height - frame];
+      }));
     listContainer.innerHTML = '';
       const entries = templateManager.templatesArray;
       const entriesIndexed = entries.map((t, idx) => ({ t, idx }));
@@ -10857,8 +10994,8 @@ async function buildOverlayMain() {
         const bTop = normalizeFlag(b.t.remoteToTop) || normalizeFlag(bStore.remoteToTop);
         // Manually added remote templates are the user's own picks, so they keep the local
         // insertion order instead of being sorted into the server-ordered remote block.
-        const aManual = a.t.remoteManual === true || aStore.remoteManual === true;
-        const bManual = b.t.remoteManual === true || bStore.remoteManual === true;
+        const aManual = isStandaloneRemote(a.t, aStore);
+        const bManual = isStandaloneRemote(b.t, bStore);
         const aGroup = aTop ? 0 : ((aIsRemote && !aManual) ? 2 : 1);
         const bGroup = bTop ? 0 : ((bIsRemote && !bManual) ? 2 : 1);
         if (aGroup !== bGroup) return aGroup - bGroup;
@@ -10922,7 +11059,7 @@ async function buildOverlayMain() {
         const remoteStream = isRemote ? getTemplateRemoteStream(template) : DEFAULT_REMOTE_TEMPLATE_STREAM;
         // Templates added by name aren't part of a stream's roster — the stream is just where the
         // name happened to resolve — so they belong at root level, not inside a stream folder.
-        const isManualRemote = template?.remoteManual === true || templateStore.remoteManual === true;
+        const isManualRemote = isStandaloneRemote(template, templateStore);
         if (!isRemote || isManualRemote || remoteStream === DEFAULT_REMOTE_TEMPLATE_STREAM) {
           rootLevelEntries.push(entry);
           continue;
@@ -10983,6 +11120,8 @@ async function buildOverlayMain() {
       const isPositionEditing = templatePositionEditStorageKey === template.storageKey;
       let row = document.createElement('div');
       row.dataset.sortId = String(template.sortID);
+      const rowHeight = rowHeights.get(row.dataset.sortId);
+      if (rowHeight) row.style.setProperty('--rm-row-height', `${rowHeight}px`);
       if (template.autoDisabled === true) row.title = t('templates.offscreenTitle');
       row.style.display = 'flex';
       row.style.alignItems = 'center';
@@ -10991,7 +11130,7 @@ async function buildOverlayMain() {
       let removeButton = document.createElement('a');
       removeButton.className = 'bm-icon-link';
       removeButton.title = t('templates.removeTitle');
-      removeButton.textContent = "🗑️";
+      removeButton.innerHTML = uiIcon('trash');
       removeButton.style.fontSize = '12px';
 
       // Inline two-step confirm, in place of a native confirm(). The confirmation appears where the
@@ -11052,7 +11191,7 @@ async function buildOverlayMain() {
       let teleportButton = document.createElement('a');
       teleportButton.className = 'bm-icon-link';
       teleportButton.title = t('templates.teleportTitle');
-      teleportButton.textContent = "✈️";
+      teleportButton.innerHTML = uiIcon('teleport');
       teleportButton.style.fontSize = '12px';
       teleportButton.onclick = () => {
         teleportToTileCoords(template.coords.slice(0, 2), template.coords.slice(2, 4));
@@ -11063,7 +11202,7 @@ async function buildOverlayMain() {
       positionButton.title = isPositionEditing
         ? t('templates.position.apply')
         : (isRemote ? t('templates.position.adjustRemote') : t('templates.position.adjust'));
-      positionButton.textContent = isPositionEditing ? "✅" : "⚙️";
+      positionButton.innerHTML = uiIcon(isPositionEditing ? 'check' : 'move');
       positionButton.style.fontSize = '12px';
       positionButton.onclick = async () => {
         if (templatePositionEditStorageKey !== template.storageKey) {
@@ -11091,7 +11230,7 @@ async function buildOverlayMain() {
 	          : 0;
 	        const totalFallback = Number(template.requiredPixelCount ?? template.pixelCount ?? paletteTotal) || 0;
 	        const totalCount = paletteEntries.length ? paletteFilteredTotal : totalFallback;
-	        const totalLabelText = totalCount.toLocaleString();
+	        const totalLabelText = countFormat.format(totalCount);
 
 	        const isHighlighted = normalizeFlag(template.remoteHighlighted) || normalizeFlag(templateStore.remoteHighlighted);
 	        const templatePaintedPalette = combinedTemplate[template.storageKey]?.palette || {};
@@ -11106,9 +11245,9 @@ async function buildOverlayMain() {
 	        const filledRaw = Number(combinedTemplate[template.storageKey]?.painted ?? 0);
 	        const filledBase = paletteEntries.length ? filledByFilteredPalette : (Number.isFinite(filledRaw) ? filledRaw : 0);
 	        const filledCount = Math.max(0, Math.min(totalCount, filledBase));
-	        const filledLabelText = `${filledCount.toLocaleString()}`;
+	        const filledLabelText = `${countFormat.format(filledCount)}`;
 	        const remainingCount = Math.max(0, totalCount - filledCount);
-        const remainingLabelText = `${remainingCount.toLocaleString()}`;
+        const remainingLabelText = `${countFormat.format(remainingCount)}`;
         const showRemaining = templateManager.isTemplateListRemainingEnabled();
         const shouldShowCount = !showRemaining || template.enabled;
         const renameElement = document.createElement('span');
@@ -11163,14 +11302,23 @@ async function buildOverlayMain() {
       });
         if (isRemote) {
           row.classList.add('bm-template-remote');
-          // The root group is its own thing: its rows carry just the ROOT tag, since it already
+          // The root group is its own thing: its rows carry just the Ruspix icon, since it already
           // implies remote. Manual adds are the user's own picks rather than part of the stream's
           // roster, so they stay plain remote.
-          const isManualRemote = template.remoteManual === true || templateStore.remoteManual === true;
+          const isManualRemote = isStandaloneRemote(template, templateStore);
           const isRootGroup = remoteStream === DEFAULT_REMOTE_TEMPLATE_STREAM && !isManualRemote;
-          const badge = document.createElement('span');
-          badge.className = isRootGroup ? 'bm-remote-badge bm-root-badge' : 'bm-remote-badge';
-          badge.textContent = isRootGroup ? t('templates.badgeRoot') : t('templates.badgeRemote');
+          const badge = document.createElement(isRootGroup ? 'img' : 'span');
+          badge.className = isRootGroup ? 'bm-root-badge' : 'bm-remote-mark';
+          if (isRootGroup) {
+            badge.src = RUSPIX_ICON;
+            badge.alt = badge.title = t('templates.badgeRoot');
+            badge.draggable = false;
+          } else {
+            badge.innerHTML = uiIcon('cloud');
+            badge.title = t('templates.remoteTitle');
+            badge.setAttribute('role', 'img');
+            badge.setAttribute('aria-label', badge.title);
+          }
           label.appendChild(badge);
         }
         if (timeArchiveMeta) {
@@ -11272,7 +11420,7 @@ async function buildOverlayMain() {
       row.appendChild(positionButton);
       row.appendChild(label);
       // Mirrors the grouping pass above: manual adds stay at root level.
-      const isManualRemoteRow = template?.remoteManual === true || templateStore.remoteManual === true;
+      const isManualRemoteRow = isStandaloneRemote(template, templateStore);
       const targetContainer = isRemote && !isManualRemoteRow && remoteStream !== DEFAULT_REMOTE_TEMPLATE_STREAM
         ? ensureStreamGroupContainer(remoteStream, streamEntryGroups.get(remoteStream)?.length ?? 0)
         : listContainer;
@@ -11280,6 +11428,7 @@ async function buildOverlayMain() {
     }
     syncTemplatePositionJoystickWindow();
     markOffscreenTemplateRows();
+    showRevealedTemplate();
   };
   window.buildTemplateFilterList = buildTemplateFilterList;
 

@@ -1,4 +1,4 @@
-import { consoleLog, consoleError, consoleWarn, setPageFlag } from "./utils.js";
+import { ARCHIVE_CONTAINER_CACHE_LIMIT, consoleLog, consoleError, consoleWarn, fetchArchiveContainer, setPageFlag } from "./utils.js";
 import { profiler } from './profiler.js';
 import { archiveTileUrl, decodeArchiveTile } from './archiveTileCodec.js';
 
@@ -1424,6 +1424,7 @@ export function panMap(offset) {
 }
 
 
+const ARCHIVE_ORIGIN = 'https://wplace.eralyon.net';
 const ARCHIVE_BACKGROUND_LAYER_ID = 'bm-archive-background';
 const ARCHIVE_PROTOCOL = 'wpa'; // custom MapLibre protocol — not prefixed bm- to avoid CSS mangler
 let archiveProtocolRegistered = false;
@@ -1446,30 +1447,36 @@ const ARCHIVE_MAX_ZOOM = 11;
 const ARCHIVE_BACKGROUND_LAYER_MAX_ZOOM = 10.603287908412021;
 const ARCHIVE_TILE_SIZE = 512;
 
-/** Fetch one tile through GM_xmlhttpRequest, resolving to null on any non-200 / failure.
- * @since 0.87.70
- */
-function fetchArchiveTileBuffer(url) {
-  return new Promise((resolve) => {
-    GM_xmlhttpRequest({
-      method: 'GET',
-      url,
-      responseType: 'arraybuffer',
-      onload: (response) => {
-        const ok = response.status >= 200 && response.status < 300 && response.response?.byteLength;
-        resolve(ok ? response.response : null);
-      },
-      onerror: () => resolve(null),
-      ontimeout: () => resolve(null),
-    });
-  });
-}
-
-/** The archive has no z10 pyramid level — the viewer rejects those requests outright
- * rather than letting MapLibre retry them.
+/** The archive has no z10 pyramid level; see loadMissingZoomTile.
  * @since 0.87.81
  */
 const ARCHIVE_MISSING_ZOOM = 10;
+
+/** z9 tiles being loaded for loadMissingZoomTile, by URL. */
+const missingZoomParents = new Map();
+
+/** Stands in for a tile of the missing level: its quarter of the z9 tile, enlarged. Failing the
+ * request instead makes MapLibre count the tile as done while it still has to fetch the z9 one,
+ * and archive mode would swap to a snapshot that is not there yet.
+ */
+async function loadMissingZoomTile(origin, version, x, y) {
+  const parentUrl = `${origin}/tiles/${version}/${ARCHIVE_MISSING_ZOOM - 1}/${x >> 1}/${y >> 1}.png`;
+  // Its four quarters are asked for together: decode it once for all of them.
+  let request = missingZoomParents.get(parentUrl);
+  if (!request) {
+    request = loadArchiveTile(parentUrl).finally(() => missingZoomParents.delete(parentUrl));
+    missingZoomParents.set(parentUrl, request);
+  }
+  const parent = await request;
+  const image = await createImageBitmap(new Blob([parent], { type: 'image/png' }));
+  const { width, height } = image;
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext('2d');
+  context.imageSmoothingEnabled = false;
+  context.drawImage(image, (x & 1) * width / 2, (y & 1) * height / 2, width / 2, height / 2, 0, 0, width, height);
+  image.close();
+  return (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
+}
 
 /** Resolve one archive tile, as PNG bytes.
  *
@@ -1485,10 +1492,21 @@ export async function loadArchiveTile(url) {
   const match = url.match(/^(https?:\/\/[^/]+)\/tiles\/([^/]+)\/(\d+)\/(\d+)\/(\d+)\.png/);
   if (!match) throw new Error(`unrecognized archive tile url: ${url}`);
   const [, origin, version, z, x, y] = match;
-  if (Number(z) === ARCHIVE_MISSING_ZOOM) throw new Error('archive stores no z10 tiles');
+  if (Number(z) === ARCHIVE_MISSING_ZOOM) return loadMissingZoomTile(origin, version, Number(x), Number(y));
 
-  const container = await fetchArchiveTileBuffer(archiveTileUrl(origin, version, z, x, y));
+  archiveModeTiles?.onRequest(version, `${z}/${x}/${y}`);
+  let container;
+  try {
+    container = await fetchArchiveContainer(archiveTileUrl(origin, version, z, x, y));
+  } catch (error) {
+    archiveModeTiles?.onError(version);
+    throw error;
+  }
   if (!container) throw new Error('archive tile unavailable');
+  // Archive mode moved on to another snapshot while this one downloaded: decoding is the slow
+  // part and blocks the page, so skip it.
+  if (archiveModeTiles && !archiveModeTiles.isWanted(version)
+    && !archiveBgActiveTileUrl?.includes(`/tiles/${version}/`)) throw new Error('archive snapshot no longer shown');
   return await decodeArchiveTile(version, container);
 }
 
@@ -1562,7 +1580,7 @@ function registerArchiveBgRestoreOnStyleChange(map) {
   if (archiveBgRestoreRegistered) return;
   archiveBgRestoreRegistered = true;
   map['on']('styledata', () => {
-    if (!archiveBgActiveTileUrl) return;
+    if (!archiveBgActiveTileUrl || archiveModeTiles) return;
     try {
       addArchiveBgLayer(map, archiveBgActiveTileUrl);
     } catch (err) {
@@ -1613,10 +1631,282 @@ export function applyArchiveBgLayerToMap(map, tileUrl) {
 
     archiveBgActiveTileUrl = sourceTileUrl;
     registerArchiveBgRestoreOnStyleChange(map);
-    addArchiveBgLayer(map, sourceTileUrl);
+    // Archive mode hides this layer; leaving it fires `styledata`, which adds it then.
+    if (!archiveModeTiles) addArchiveBgLayer(map, sourceTileUrl);
   } catch (err) {
     consoleError('[archive bg] ERROR:', err?.message || err);
   }
+}
+
+// ── Archive mode ─────────────────────────────────────────────────────────────────────────────
+// See archiveMode.js. The snapshot is a raster source like the archive background, above
+// wplace's canvas at every zoom. Changing the snapshot adds a second, transparent source and swaps
+// once its tiles are in, so stepping and playback never blink to the bare map.
+
+/** Which snapshots archive mode still wants tiles of; null while the mode is off. */
+let archiveModeTiles = null;
+/** Tiles (`z/x/y`) requested for the shown and the loading snapshot, by version. */
+const archiveModeTilePaths = new Map();
+
+/** Runs on the page side, like bmGpuOverlayPageOp: it must reference nothing from this module.
+ * State lives on document.head.__rmArchiveMode.
+ * @param {object} map - MapLibre map
+ * @param {string} op - 'enter' | 'show' | 'cancel' | 'poll' | 'liveReady' | 'exit'
+ * @param {*} payload - enter: id of the archive background layer; show: { id, tiles, maxzoom,
+ *   tileSize }; poll: whether to show the snapshot even if it is still loading
+ * @returns {*} For 'poll': whether the last requested snapshot is on screen. For 'liveReady':
+ *   whether the live canvas, invisible under it, has loaded.
+ */
+function archiveModePageOp(map, op, payload) {
+  const head = document.head;
+  const layerOrder = () => map["getLayersOrder"]?.() ?? [];
+  const removeSnapshot = (snapshot) => {
+    if (!snapshot) return;
+    if (map["getLayer"](snapshot["id"])) map["removeLayer"](snapshot["id"]);
+    if (map["getSource"](snapshot["id"])) map["removeSource"](snapshot["id"]);
+  };
+
+  if (op === "enter") {
+    if (head["__rmArchiveMode"]) return true;
+    head["__rmArchiveModeCleanup"]?.(); // entered again right after leaving
+    const state = { "shown": null, "pending": null, "hidden": {}, "apply": null };
+    const belongsToLiveCanvas = (id) => {
+      if (id === payload) return true;
+      const names = [id, String(map["getLayer"](id)?.["source"] ?? "")];
+      return names.some((name) => ["pixel-", "paint-", "BM" + "-"].some((prefix) => name.startsWith(prefix)));
+    };
+    const addSnapshot = (snapshot, opacity) => {
+      const id = snapshot["id"];
+      if (!map["getSource"](id)) {
+        map["addSource"](id, {
+          "type": "raster",
+          "tiles": [snapshot["tiles"]],
+          "minzoom": 0,
+          "maxzoom": snapshot["maxzoom"],
+          "tileSize": snapshot["tileSize"],
+        });
+      }
+      if (!map["getLayer"](id)) {
+        map["addLayer"]({
+          "id": id,
+          "type": "raster",
+          "source": id,
+          "paint": {
+            "raster-resampling": "nearest",
+            "raster-fade-duration": 0,
+            "raster-opacity": opacity,
+            // MapLibre eases opacity over 300ms by default: the swap would blink to the bare map.
+            "raster-opacity-transition": { "duration": 0, "delay": 0 },
+          },
+        }, layerOrder().find(belongsToLiveCanvas));
+      }
+    };
+    // wplace's canvas and the templates stay loaded and up to date while covered, only drawn at
+    // opacity 0: leaving is then a matter of one frame. Hidden by `visibility`, their tiles would be
+    // dropped and come back one by one. Layers that are not rasters have nothing to load.
+    const hideLayer = (id) => {
+      if (map["getLayer"](id)["type"] !== "raster") {
+        if (map["getLayoutProperty"](id, "visibility") === "none") return;
+        state["hidden"][id] = { "raster": false };
+        map["setLayoutProperty"](id, "visibility", "none");
+        return;
+      }
+      const opacity = map["getPaintProperty"](id, "raster-opacity");
+      if (opacity === 0) return;
+      const saved = { "raster": true, "opacity": opacity };
+      for (const name of ["raster-opacity-transition", "raster-fade-duration"]) {
+        saved[name] = state["hidden"][id]?.[name] ?? map["getPaintProperty"](id, name);
+      }
+      state["hidden"][id] = saved;
+      map["setPaintProperty"](id, "raster-opacity-transition", { "duration": 0, "delay": 0 });
+      map["setPaintProperty"](id, "raster-fade-duration", 0);
+      map["setPaintProperty"](id, "raster-opacity", 0);
+    };
+    // Runs on every style change: wplace adds its layers back (theme, zoom) and rebuilds the
+    // whole style, which drops ours. Each write is skipped when already in place, or the change
+    // it causes would call this again without end.
+    state["apply"] = () => {
+      try {
+        if (state["shown"]) addSnapshot(state["shown"], 1);
+        if (state["pending"]) addSnapshot(state["pending"], state["shown"] ? 0 : 1);
+        for (const id of layerOrder()) {
+          if (belongsToLiveCanvas(id)) hideLayer(id);
+        }
+      } catch (_) {} // the style is still loading; its own event calls this again
+    };
+    head["__rmArchiveMode"] = state;
+    map["on"]("styledata", state["apply"]);
+    state["apply"]();
+    return true;
+  }
+
+  const state = head["__rmArchiveMode"];
+  if (!state) return true;
+
+  if (op === "liveReady") {
+    return Object.keys(state["hidden"]).every((id) => {
+      const source = map["getLayer"](id)?.["source"];
+      return !source || !map["getSource"](source) || map["isSourceLoaded"](source);
+    });
+  }
+
+  if (op === "show") {
+    removeSnapshot(state["pending"]);
+    state["pending"] = payload;
+    state["apply"]();
+    return true;
+  }
+
+  if (op === "cancel") {
+    if (state["shown"]) {
+      removeSnapshot(state["pending"]);
+      state["pending"] = null;
+    }
+    return true;
+  }
+
+  if (op === "poll") {
+    const next = state["pending"];
+    if (!next) return true;
+    if (!map["getLayer"](next["id"])) { state["apply"](); return false; }
+    if (!payload && !map["isSourceLoaded"](next["id"])) return false;
+    const previous = state["shown"];
+    state["shown"] = next;
+    state["pending"] = null;
+    map["setPaintProperty"](next["id"], "raster-opacity", 1);
+    removeSnapshot(previous);
+    return true;
+  }
+
+  // exit: everything changes in the same frame
+  delete head["__rmArchiveMode"];
+  map["off"]("styledata", state["apply"]);
+  const hidden = Object.entries(state["hidden"]).filter(([id]) => map["getLayer"](id));
+  for (const [id, saved] of hidden) {
+    try {
+      if (saved["raster"]) map["setPaintProperty"](id, "raster-opacity", saved["opacity"]);
+      else map["setLayoutProperty"](id, "visibility", "visible");
+    } catch (_) {}
+  }
+  try {
+    removeSnapshot(state["pending"]);
+    removeSnapshot(state["shown"]);
+  } catch (_) {}
+  // The layers' own easing comes back once this change is drawn, or it would ease it.
+  const cleanup = () => {
+    clearTimeout(timer);
+    delete head["__rmArchiveModeCleanup"];
+    for (const [id, saved] of hidden) {
+      if (!saved["raster"] || !map["getLayer"](id)) continue;
+      try {
+        for (const name of ["raster-opacity-transition", "raster-fade-duration"]) {
+          map["setPaintProperty"](id, name, saved[name]);
+        }
+      } catch (_) {}
+    }
+  };
+  const timer = setTimeout(cleanup, 1000);
+  head["__rmArchiveModeCleanup"] = cleanup;
+  return true;
+}
+
+/** The last snapshot stays up while the live canvas loads, but no longer than this. */
+const ARCHIVE_EXIT_TIMEOUT_MS = 8000;
+let archiveModeExitTimer = 0;
+
+/** Switches to the live canvas: at once, unless it is still loading, as after a quick pan. */
+function leaveArchiveModeMap() {
+  const startedAt = performance.now();
+  const poll = () => {
+    if (performance.now() - startedAt < ARCHIVE_EXIT_TIMEOUT_MS
+      && controlMapTiler(archiveModePageOp, 'liveReady', null) !== true) {
+      archiveModeExitTimer = setTimeout(poll, 20);
+      return;
+    }
+    controlMapTiler(archiveModePageOp, 'exit', null);
+    archiveModeTiles = null;
+  };
+  poll();
+}
+
+/** Turns the map side of archive mode on (live canvas and templates hidden) or off.
+ * @param {boolean} enabled
+ */
+export function setArchiveModeMap(enabled) {
+  clearTimeout(archiveModeExitTimer);
+  if (enabled) {
+    archiveModeTiles = { shown: null, requested: null, onError: () => {}, onRequest: () => {}, isWanted: () => true };
+    archiveModeTilePaths.clear();
+    controlMapTiler(archiveModePageOp, 'enter', ARCHIVE_BACKGROUND_LAYER_ID);
+    return;
+  }
+  leaveArchiveModeMap();
+}
+
+let archiveModeSnapshotCount = 0;
+
+/** Starts loading a snapshot; pollArchiveModeVersion() puts it on screen.
+ * @param {string} version
+ * @param {() => void} onTileError - Called for each tile whose download failed.
+ */
+export function showArchiveModeVersion(version, onTileError) {
+  if (!archiveModeTiles) return;
+  const previous = archiveModeTiles.shown;
+  for (const known of archiveModeTilePaths.keys()) {
+    if (known !== previous && known !== version) archiveModeTilePaths.delete(known);
+  }
+  archiveModeTiles = {
+    shown: previous,
+    requested: version,
+    isWanted: (tileVersion) => tileVersion === version || tileVersion === previous,
+    onError: (tileVersion) => { if (tileVersion === version) onTileError(); },
+    onRequest: (tileVersion, path) => {
+      if (tileVersion !== version && tileVersion !== previous) return;
+      if (!archiveModeTilePaths.has(tileVersion)) archiveModeTilePaths.set(tileVersion, new Set());
+      archiveModeTilePaths.get(tileVersion).add(path);
+    },
+  };
+  controlMapTiler(archiveModePageOp, 'show', {
+    // Not prefixed bm-, which the CSS mangler would rename.
+    'id': `rm-archive-snapshot-${++archiveModeSnapshotCount}`,
+    // https, not a custom protocol: main.js answers these requests (see loadArchiveTile).
+    'tiles': `${ARCHIVE_ORIGIN}/tiles/${version}/{z}/{x}/{y}.png`,
+    'maxzoom': ARCHIVE_MAX_ZOOM,
+    'tileSize': ARCHIVE_TILE_SIZE,
+  });
+}
+
+/** Drops a snapshot still waiting to be shown. */
+export function cancelArchiveModeVersion() {
+  if (!archiveModeTiles) return;
+  controlMapTiler(archiveModePageOp, 'cancel', null);
+  archiveModeTiles.requested = archiveModeTiles.shown;
+}
+
+/** Downloads, for the tiles one snapshot uses, the files another one will need. They land in the
+ * container cache, where loadArchiveTile finds them.
+ * @param {string} shownVersion
+ * @param {string} nextVersion - Of another week: one file covers a week.
+ */
+export function prefetchArchiveModeWeek(shownVersion, nextVersion) {
+  const paths = archiveModeTilePaths.get(shownVersion);
+  // Three weeks must fit in the cache, or prefetching would push out the files in use.
+  if (!paths || paths.size * 3 > ARCHIVE_CONTAINER_CACHE_LIMIT) return;
+  for (const path of paths) {
+    const [z, x, y] = path.split('/');
+    // A failed download is dropped from the cache and tried again when the tile is needed.
+    fetchArchiveContainer(archiveTileUrl(ARCHIVE_ORIGIN, nextVersion, z, x, y)).catch(() => {});
+  }
+}
+
+/** Puts the requested snapshot on screen once its tiles are loaded.
+ * @param {boolean} force - Show it with the tiles it has.
+ * @returns {boolean} whether it is on screen
+ */
+export function pollArchiveModeVersion(force) {
+  const done = controlMapTiler(archiveModePageOp, 'poll', Boolean(force)) === true;
+  if (done && archiveModeTiles) archiveModeTiles.shown = archiveModeTiles.requested;
+  return done;
 }
 
 /** Reports the live state of the archive background layer for console diagnostics.
