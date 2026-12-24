@@ -579,6 +579,25 @@ export const extractSubSampleData = (sampleData, rect) => {
   return out;
 };
 
+/** Frees buffers nothing reads any more now, not at the next garbage collection: with several MB per
+ * tile, collection lagged hundreds of MB behind. They are detached, so never pass shared ones.
+ * @param {...(ArrayBufferView|null|undefined)} views
+ */
+export const releaseBuffers = (...views) => {
+  for (const view of views) {
+    try {
+      view?.buffer?.transfer?.(0);
+    } catch (_) {} // unsupported or not detachable: left to garbage collection
+  }
+};
+
+/** releaseBuffers for every array of a chunk's samples. */
+export const releaseSampleData = (sampleData) => {
+  if (!sampleData) return;
+  const { x, y, r, g, b, a, flags } = sampleData;
+  releaseBuffers(x, y, r, g, b, a, flags);
+};
+
 export const createChunkSampleData = (width, height, count, native = true) => ({
   width: Math.max(0, Math.trunc(Number(width) || 0)),
   height: Math.max(0, Math.trunc(Number(height) || 0)),

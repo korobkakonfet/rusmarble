@@ -4,10 +4,18 @@ const TEMPLATE_PIXEL_WORKER_SOURCE = typeof __TEMPLATE_PIXEL_WORKER_SOURCE__ !==
   ? __TEMPLATE_PIXEL_WORKER_SOURCE__
   : '';
 
+// Every working worker takes 40-50 MB, so there are few of them.
 const DEFAULT_TEMPLATE_WORKER_POOL_SIZE = Math.min(
-  4,
+  3,
   Math.max(1, (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) ? navigator.hardwareConcurrency - 1 : 1)
 );
+
+/** A worker that was sent this much is ended once it has nothing to do, see renewWorkers. */
+const WORKER_RENEW_AFTER_BYTES = 16 * 1024 * 1024;
+/** Workers used for drawing and counting tiles; only building a template uses all of them. */
+const VIEW_WORKERS = Math.min(2, DEFAULT_TEMPLATE_WORKER_POOL_SIZE);
+/** An idle worker still holds tens of MB; starting one again takes a few ms. */
+const WORKER_IDLE_MS = 10_000;
 
 const supportsTransferableArrayBuffer = () => {
   try {
@@ -73,7 +81,7 @@ class TemplateWorkerManager {
     for (let index = 0; index < text.length; index++) {
       hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
     }
-    return (hash >>> 0) % DEFAULT_TEMPLATE_WORKER_POOL_SIZE;
+    return (hash >>> 0) % VIEW_WORKERS;
   }
 
   /** Bumped whenever the pool is torn down, so callers can drop anything they believe a worker holds. */
@@ -124,38 +132,90 @@ class TemplateWorkerManager {
     if (this.workers.length) return;
     this.url = URL.createObjectURL(new Blob([TEMPLATE_PIXEL_WORKER_SOURCE], { type: 'text/javascript' }));
     for (let index = 0; index < DEFAULT_TEMPLATE_WORKER_POOL_SIZE; index++) {
-      const worker = new Worker(this.url);
-      const slot = { worker, busy: false, jobId: null };
-      worker.onmessage = (event) => {
-        const { id, ok, result, error } = event.data || {};
-        const job = this.jobs.get(id);
-        this.jobs.delete(id);
-        slot.busy = false;
-        slot.jobId = null;
-        if (job) {
-          if (job.generation && this.cancelledGenerations.has(job.generation)) {
-            job.resolve(null);
-          } else if (ok) {
-            job.resolve(result);
-          } else {
-            job.reject(new Error(error || 'Template worker failed.'));
-          }
-        }
-        this.pumpQueue();
-      };
-      worker.onerror = (event) => {
-        const job = slot.jobId ? this.jobs.get(slot.jobId) : null;
-        if (job) {
-          this.jobs.delete(slot.jobId);
-          job.reject(new Error(event?.message || 'Template worker crashed.'));
-        }
-        slot.busy = false;
-        slot.jobId = null;
-        this.failed = true;
-        this.destroyPool();
-      };
+      const slot = { worker: null, busy: false, jobId: null, renew: false, receivedBytes: 0, idleTimer: null };
       this.workers.push(slot);
     }
+  }
+
+  /** Ends every worker, busy ones once their job is done; the next job starts a fresh one. What a
+   * worker was sent stays in memory until its own garbage collection, which can lag by hundreds of
+   * MB; ending the worker gives all of it back. The new ones start without resident samples.
+   */
+  renewWorkers() {
+    if (!this.workers.length) return;
+    this.poolEpoch = (this.poolEpoch || 0) + 1;
+    for (const slot of this.workers) {
+      if (slot.busy) slot.renew = true;
+      else this.stopWorker(slot);
+    }
+  }
+
+  stopWorker(slot) {
+    clearTimeout(slot.idleTimer);
+    slot.worker?.terminate();
+    slot.worker = null;
+    slot.renew = false;
+    slot.receivedBytes = 0;
+  }
+
+  /** A worker outside the pool, for one job that keeps state between calls. End it when done.
+   * @returns {{run: (type: string, payload: object, transferList?: Transferable[]) => Promise<any>, end: () => void}|null}
+   */
+  startPrivateWorker() {
+    if (!this.canUseWorkers()) return null;
+    this.ensurePool();
+    const worker = new Worker(this.url);
+    let current = null;
+    worker.onmessage = ({ data }) => {
+      if (data?.ok) current?.resolve(data.result);
+      else current?.reject(new Error(data?.error || 'Template worker failed.'));
+    };
+    worker.onerror = (event) => current?.reject(new Error(event?.message || 'Template worker crashed.'));
+    return {
+      run: (type, payload, transferList = []) => new Promise((resolve, reject) => {
+        current = { resolve, reject };
+        worker.postMessage({ id: 0, type, payload }, transferList);
+      }),
+      end: () => worker.terminate(),
+    };
+  }
+
+  startWorker(slot) {
+    const worker = new Worker(this.url);
+    slot.worker = worker;
+    worker.onmessage = (event) => {
+      const { id, ok, result, error } = event.data || {};
+      const job = this.jobs.get(id);
+      this.jobs.delete(id);
+      slot.busy = false;
+      slot.jobId = null;
+      if (job) {
+        if (job.generation && this.cancelledGenerations.has(job.generation)) {
+          job.resolve(null);
+        } else if (ok) {
+          job.resolve(result);
+        } else {
+          job.reject(new Error(error || 'Template worker failed.'));
+        }
+      }
+      if (slot.renew) this.stopWorker(slot);
+      this.pumpQueue();
+      if (slot.busy || !slot.worker) return;
+      // Samples it kept resident are sent again when its successor reports them missing.
+      if (slot.receivedBytes >= WORKER_RENEW_AFTER_BYTES) this.stopWorker(slot);
+      else slot.idleTimer = setTimeout(() => this.stopWorker(slot), WORKER_IDLE_MS);
+    };
+    worker.onerror = (event) => {
+      const job = slot.jobId ? this.jobs.get(slot.jobId) : null;
+      if (job) {
+        this.jobs.delete(slot.jobId);
+        job.reject(new Error(event?.message || 'Template worker crashed.'));
+      }
+      slot.busy = false;
+      slot.jobId = null;
+      this.failed = true;
+      this.destroyPool();
+    };
   }
 
   pumpQueue() {
@@ -174,7 +234,10 @@ class TemplateWorkerManager {
           job.resolve(null);
           continue;
         }
-        if (job.slot === null || job.slot === slotIndex) {
+        const allowed = job.slot === null
+          ? slotIndex < VIEW_WORKERS || job.type === 'buildTemplateChunkBatch'
+          : job.slot === slotIndex;
+        if (allowed) {
           this.queue.splice(queueIndex, 1);
           nextJob = job;
           break;
@@ -182,8 +245,14 @@ class TemplateWorkerManager {
         queueIndex++;
       }
       if (!nextJob) continue;
+      clearTimeout(slot.idleTimer);
+      if (!slot.worker) this.startWorker(slot);
       slot.busy = true;
       slot.jobId = nextJob.id;
+      // Template building reuses its buffers, so those do not pile up in the worker.
+      if (nextJob.type !== 'buildTemplateChunkBatch') {
+        for (const item of nextJob.transferList ?? []) slot.receivedBytes += item?.byteLength || 0;
+      }
       slot.worker.postMessage(
         {
           id: nextJob.id,
@@ -198,9 +267,7 @@ class TemplateWorkerManager {
   destroyPool() {
     this.poolEpoch = (this.poolEpoch || 0) + 1;
     this.workers.forEach((slot) => {
-      try {
-        slot.worker.terminate();
-      } catch (_) {}
+      this.stopWorker(slot);
     });
     this.workers = [];
     if (this.url) {

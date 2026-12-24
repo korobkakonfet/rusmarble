@@ -443,6 +443,11 @@ export async function addTemplateCanvas(sortID, tileName, templateSize, source, 
   return controlMapTiler((map, sourceID, geoCoords1, geoCoords2, usage, bmCanvas, initialOpacity) => {
     document.head["__bmCanvas"] = bmCanvas; // sync bmCanvas to document
 
+    // Unmounted while its pixels were being decoded (a teleport prunes what it left behind at
+    // once). A canvas source without its canvas makes MapLibre throw on every frame: the map
+    // freezes until the page is reloaded.
+    if (!document.getElementById(sourceID)) return;
+
     // Fast path: source + layer already registered. Canvas content was already updated by
     // syncTemplateCanvasSource above, and the refresh below re-uploads it, so no remove/re-add
     // cycle is needed.
@@ -564,6 +569,7 @@ export async function addTemplateFullCanvas(sortID, coords, [width, height], sou
   await syncTemplateCanvasSource({ id: sourceID }, source, { rasterSource: true });
   return controlMapTiler((map, sourceID, geoCoords1, geoCoords2, usage, bmCanvas, initialOpacity) => {
     document.head["__bmCanvas"] = bmCanvas;
+    if (!document.getElementById(sourceID)) return; // unmounted meanwhile, see addTemplateCanvas
     if (map["getSource"](sourceID) && map["getLayer"](sourceID)) {
       const currentLayers = map["getLayersOrder"]?.() ?? [];
       const artIdx = currentLayers.indexOf("pixel-art-layer");
@@ -668,6 +674,7 @@ export function registerBmCanvasRestoreOnStyleChange() {
         };
         Object.entries(canvas[usage]).forEach(([sourceID, [geoCoords1, geoCoords2, kind]]) => {
           if (kind === "gpu") return; // drawn by the GPU layer, re-added below
+          if (!document.getElementById(sourceID)) return; // a source without its canvas breaks the map
           const restoredOpacity = isHidden(sourceID) ? 0 : 1;
           if (!map["getSource"](sourceID)) {
             map["addSource"](sourceID, {
@@ -2351,6 +2358,8 @@ function bmGpuOverlayPageOp(map, op, payload) {
 
   if (op === "upsert") {
     const id = payload.id;
+    // Unmounted while its pixels were being decoded: nothing to draw, and nothing would remove it.
+    if (!document.getElementById(id)) return null;
     // The same ID may still be a canvas source from canvas mode; two copies would double-draw.
     try {
       if (map["getLayer"](id)) map["removeLayer"](id);

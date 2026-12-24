@@ -201,7 +201,19 @@ const applyAntiDither = (data, width, height, normalizedOptions) => {
   data.set(src);
 };
 
-export function convertImageDataToWplacePalette(imageData, options = {}) {
+/** Dithering passes each row's error on to the next. These hold what the last row of one strip of an
+ * image leaves for the first row of the next strip. Each part is kept apart, in the order it was
+ * given: summed up first, they would round differently than in an image converted whole.
+ */
+const createDitherCarry = (width) => ({
+  counts: new Uint8Array(width),
+  errors: new Float64Array(width * 9), // up to 3 parts of 3 channels per pixel
+});
+
+/** @param {object|null} ditherState - only when converting an image strip by strip, top to bottom:
+ *   `{}` for the first strip, then what the previous call returned as `ditherState`
+ */
+export function convertImageDataToWplacePalette(imageData, options = {}, ditherState = null) {
   if (!imageData || !imageData.data || !Number.isFinite(imageData.width) || !Number.isFinite(imageData.height)) {
     return {
       imageData,
@@ -276,29 +288,61 @@ export function convertImageDataToWplacePalette(imageData, options = {}) {
   const nearestIndexOf = (!useWasmNow && nonPalettePixels > 0)
     ? getNearestPaletteLookup(normalizedOptions.distanceMode)
     : null;
+  let nextDitherState = null;
   const paletteR = templatePaletteChannels.r;
   const paletteG = templatePaletteChannels.g;
   const paletteB = templatePaletteChannels.b;
 
   if (normalizedOptions.ditherMode === 'floyd-steinberg' && normalizedOptions.ditherStrength > 0) {
-    const workingR = new Float32Array(pixelCount);
-    const workingG = new Float32Array(pixelCount);
-    const workingB = new Float32Array(pixelCount);
-    for (let i = 0; i < pixelCount; i++) {
-      const base = i * 4;
-      workingR[i] = data[base];
-      workingG[i] = data[base + 1];
-      workingB[i] = data[base + 2];
+    // Error only ever reaches the next row, so two rows are enough.
+    let rowR = new Float32Array(width);
+    let rowG = new Float32Array(width);
+    let rowB = new Float32Array(width);
+    let belowR = new Float32Array(width);
+    let belowG = new Float32Array(width);
+    let belowB = new Float32Array(width);
+    const loadBelow = (y) => {
+      for (let x = 0, base = y * width * 4; x < width; x++, base += 4) {
+        belowR[x] = data[base];
+        belowG[x] = data[base + 1];
+        belowB[x] = data[base + 2];
+      }
+    };
+    loadBelow(0);
+    const rowsBefore = ditherState?.rows ?? 0;
+    const carriedIn = ditherState?.carry;
+    if (carriedIn) {
+      for (let x = 0; x < width; x++) {
+        if ((pixelFlags[x] & FLAG_ALPHA) === 0) continue;
+        for (let part = 0; part < carriedIn.counts[x]; part++) {
+          const at = x * 9 + part * 3;
+          belowR[x] += carriedIn.errors[at];
+          belowG[x] += carriedIn.errors[at + 1];
+          belowB[x] += carriedIn.errors[at + 2];
+        }
+      }
     }
+    const carryOut = ditherState ? createDitherCarry(width) : null;
+    const carryError = (x, r, g, b) => {
+      const at = x * 9 + carryOut.counts[x]++ * 3;
+      carryOut.errors[at] = r;
+      carryOut.errors[at + 1] = g;
+      carryOut.errors[at + 2] = b;
+    };
+    if (carryOut) nextDitherState = { rows: rowsBefore + height, carry: carryOut };
 
     const strength = normalizedOptions.ditherStrength;
     const serpentine = normalizedOptions.serpentine;
     const lastRow = height - 1;
     for (let y = 0; y < height; y++) {
-      const reverse = serpentine && (y & 1) === 1;
+      const reverse = serpentine && ((rowsBefore + y) & 1) === 1;
       const rowStart = y * width;
       const nextRowStart = rowStart + width;
       const hasNextRow = y < lastRow;
+      [rowR, belowR] = [belowR, rowR];
+      [rowG, belowG] = [belowG, rowG];
+      [rowB, belowB] = [belowB, rowB];
+      if (hasNextRow) loadBelow(y + 1);
       const xStart = reverse ? width - 1 : 0;
       const xEnd = reverse ? -1 : width;
       const xStep = reverse ? -1 : 1;
@@ -312,9 +356,9 @@ export function convertImageDataToWplacePalette(imageData, options = {}) {
         }
         if ((flags & FLAG_IN_PALETTE) !== 0) continue;
 
-        let sourceR = workingR[idx];
-        let sourceG = workingG[idx];
-        let sourceB = workingB[idx];
+        let sourceR = rowR[x];
+        let sourceG = rowG[x];
+        let sourceB = rowB[x];
         sourceR = sourceR < 0 ? 0 : (sourceR > 255 ? 255 : Math.round(sourceR));
         sourceG = sourceG < 0 ? 0 : (sourceG > 255 ? 255 : Math.round(sourceG));
         sourceB = sourceB < 0 ? 0 : (sourceB > 255 ? 255 : Math.round(sourceB));
@@ -326,37 +370,33 @@ export function convertImageDataToWplacePalette(imageData, options = {}) {
         data[base + 1] = outG;
         data[base + 2] = outB;
 
-        const errR = (workingR[idx] - outR) * strength;
-        const errG = (workingG[idx] - outG) * strength;
-        const errB = (workingB[idx] - outB) * strength;
+        const errR = (rowR[x] - outR) * strength;
+        const errG = (rowG[x] - outG) * strength;
+        const errB = (rowB[x] - outB) * strength;
 
         // addError inlined. The four targets differ only by index, and each one's bounds check
         // collapses to a comparison the closure used to redo from scratch four times per pixel.
         const ahead = reverse ? x - 1 : x + 1;
         const behind = reverse ? x + 1 : x - 1;
         if (ahead >= 0 && ahead < width) {
-          const t = rowStart + ahead;
-          if ((pixelFlags[t] & FLAG_ALPHA) !== 0) {
-            workingR[t] += errR * 0.4375; workingG[t] += errG * 0.4375; workingB[t] += errB * 0.4375;
+          if ((pixelFlags[rowStart + ahead] & FLAG_ALPHA) !== 0) {
+            rowR[ahead] += errR * 0.4375; rowG[ahead] += errG * 0.4375; rowB[ahead] += errB * 0.4375;
           }
         }
         if (hasNextRow) {
-          if (behind >= 0 && behind < width) {
-            const t = nextRowStart + behind;
-            if ((pixelFlags[t] & FLAG_ALPHA) !== 0) {
-              workingR[t] += errR * 0.1875; workingG[t] += errG * 0.1875; workingB[t] += errB * 0.1875;
-            }
+          if (behind >= 0 && behind < width && (pixelFlags[nextRowStart + behind] & FLAG_ALPHA) !== 0) {
+            belowR[behind] += errR * 0.1875; belowG[behind] += errG * 0.1875; belowB[behind] += errB * 0.1875;
           }
-          const below = nextRowStart + x;
-          if ((pixelFlags[below] & FLAG_ALPHA) !== 0) {
-            workingR[below] += errR * 0.3125; workingG[below] += errG * 0.3125; workingB[below] += errB * 0.3125;
+          if ((pixelFlags[nextRowStart + x] & FLAG_ALPHA) !== 0) {
+            belowR[x] += errR * 0.3125; belowG[x] += errG * 0.3125; belowB[x] += errB * 0.3125;
           }
-          if (ahead >= 0 && ahead < width) {
-            const t = nextRowStart + ahead;
-            if ((pixelFlags[t] & FLAG_ALPHA) !== 0) {
-              workingR[t] += errR * 0.0625; workingG[t] += errG * 0.0625; workingB[t] += errB * 0.0625;
-            }
+          if (ahead >= 0 && ahead < width && (pixelFlags[nextRowStart + ahead] & FLAG_ALPHA) !== 0) {
+            belowR[ahead] += errR * 0.0625; belowG[ahead] += errG * 0.0625; belowB[ahead] += errB * 0.0625;
           }
+        } else if (carryOut) {
+          if (behind >= 0 && behind < width) carryError(behind, errR * 0.1875, errG * 0.1875, errB * 0.1875);
+          carryError(x, errR * 0.3125, errG * 0.3125, errB * 0.3125);
+          if (ahead >= 0 && ahead < width) carryError(ahead, errR * 0.0625, errG * 0.0625, errB * 0.0625);
         }
       }
     }
@@ -436,5 +476,6 @@ export function convertImageDataToWplacePalette(imageData, options = {}) {
       convertedColorCount,
       remainingOtherPixels,
     },
+    ditherState: nextDitherState,
   };
 }

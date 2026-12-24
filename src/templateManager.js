@@ -35,7 +35,7 @@ const SMART_TEMPLATE_EXAMPLE_LIMIT = Infinity;
 const TEMPLATE_OTHER_COLOR_KEY = 'other';
 const OVERLAY_RASTER_CACHE_MAX = 256;
 /** Byte budget for cached overlay rasters (see setOverlayRasterCacheEntry). */
-const OVERLAY_RASTER_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+const OVERLAY_RASTER_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 /** Largest side of one overlay canvas. A chunk drawn bigger than this is split into cells, so no
  * canvas exceeds what weaker GPUs accept as a texture (4096 on many phones) and only the cells
  * near the viewport are drawn at full size. */
@@ -480,7 +480,8 @@ export default class TemplateManager {
       persistBitmapTiles: options?.persistBitmapTiles ?? preferBitmapTileStorage,
       keepBitmapTilesInMemory: options?.keepBitmapTilesInMemory ?? false,
       persistChunkSamples: options?.persistChunkSamples ?? !preferBitmapTileStorage,
-      keepChunkSamplesInMemory: options?.keepChunkSamplesInMemory ?? (!preferBitmapTileStorage && !isRemote),
+      // Decoded samples take ~9x the memory of the stored chunks and are decoded again when needed.
+      keepChunkSamplesInMemory: options?.keepChunkSamplesInMemory ?? false,
       trackSource: isRemote,
       // Copies this one replaces at the same position: tiles cut from the same pixels are taken over.
       reuseChunk: options?.reuseChunksFrom?.length
@@ -505,7 +506,10 @@ export default class TemplateManager {
       templateChunkSamples,
       templateChunkSampleBuffers,
       templateTileKeys,
-    } = await template.createTemplateTiles(createTileOptions); // Chunks the tiles
+    } = await template.createTemplateTiles({
+      ...createTileOptions,
+      onLargeImage: () => this.dropOverlayRasters(),
+    }); // Chunks the tiles
     // Modify palette enabled status using the honored one
     const toggleStatus = this.getPaletteToggledStatus();
     for (const key of Object.keys(template.colorPalette)) {
@@ -690,7 +694,7 @@ export default class TemplateManager {
       persistBitmapTiles: false,
       keepBitmapTilesInMemory: false,
       persistChunkSamples: true,
-      keepChunkSamplesInMemory: template.isRemote !== true,
+      keepChunkSamplesInMemory: false,
     };
     const previousPalette = template.colorPalette ? { ...template.colorPalette } : {};
     const previousChunked = template.chunked;
@@ -704,7 +708,10 @@ export default class TemplateManager {
       templateChunkSamples,
       templateChunkSampleBuffers,
       templateTileKeys,
-    } = await template.createTemplateTiles(createTileOptions);
+    } = await template.createTemplateTiles({
+      ...createTileOptions,
+      onLargeImage: () => this.dropOverlayRasters(),
+    });
 
     for (const value of Object.values(previousChunked ?? {})) value?.close?.();
     template.chunked = {};
@@ -785,6 +792,7 @@ export default class TemplateManager {
       keepChunkSamplesInMemory: false,
       trackSource: true,
       reuseChunk: (tileKey) => template.getRawChunkBuffer(tileKey),
+      onLargeImage: () => this.dropOverlayRasters(),
     });
     const templateStore = this.templatesJSON?.templates?.[template.storageKey];
     if (
@@ -1656,13 +1664,17 @@ export default class TemplateManager {
     const prepared = [];
     for (const templateTile of templatesTilesToHandle) {
       const template = templateTile.template;
-      const sampleData = await template.getChunkSamples(templateTile.tileKey, {
+      // The stored chunk goes to the worker as it is: decoding it here first would cost ~9x its
+      // size in memory, only to encode it again. Its header has the size, which is all this needs.
+      const storedBytes = template.getRawChunkBuffer(templateTile.tileKey);
+      const storedHeader = storedBytes ? readChunkSampleHeader(storedBytes) : null;
+      const sampleData = storedHeader ?? await template.getChunkSamples(templateTile.tileKey, {
         memorySaving: currentMemorySavingMode,
       });
       if (!sampleData) continue;
       const templateTileEnabled = this.isTemplateUserEnabled(template);
       prepared.push({
-        sampleData,
+        source: storedHeader ? storedBytes : sampleData,
         entry: {
           tileKey: templateTile.tileKey,
           sortID: template.sortID,
@@ -1690,13 +1702,13 @@ export default class TemplateManager {
       const entries = [];
       const transferList = [];
       const sentSampleIds = [];
-      for (const { sampleData, entry } of prepared) {
-        const sampleId = cacheSamples ? getResidentSampleId(sampleData) : 0;
+      for (const { source, entry } of prepared) {
+        const sampleId = cacheSamples ? getResidentSampleId(source) : 0;
         if (!forceBytes && sampleId && sampleResidencyHints.has(slot, sampleId)) {
           entries.push({ ...entry, sampleId });
           continue;
         }
-        const sampleBytes = encodeChunkSampleBytes(sampleData);
+        const sampleBytes = source instanceof Uint8Array ? source.slice() : encodeChunkSampleBytes(source);
         if (!sampleBytes) continue;
         entries.push({ ...entry, sampleId, sampleData: sampleBytes });
         transferList.push(sampleBytes.buffer);
@@ -3704,8 +3716,7 @@ export default class TemplateManager {
     await this.storeUserSettings();
     // Every template that enforces transparent-as-erase now rasterizes differently, so drop the
     // cached rasters and the freshness signatures that would otherwise skip the re-render.
-    this._overlayRasterCache?.clear();
-    this._overlayRasterCacheBySortID?.clear();
+    this.dropOverlayRasters();
     this._overlayRenderSignatures?.clear?.();
     return true;
   }
@@ -3850,6 +3861,12 @@ export default class TemplateManager {
       // no longer in the cache and the index would grow without bound.
       this._unindexRasterCacheKey(oldestKey);
     }
+  }
+
+  /** Frees the cached rasters. What is on the map stays; a raster needed again is drawn again. */
+  dropOverlayRasters() {
+    this._overlayRasterCache?.clear();
+    this._overlayRasterCacheBySortID?.clear();
   }
 
   getTemplateExampleLimit() {
@@ -4782,8 +4799,7 @@ export default class TemplateManager {
     await this.storeUserSettings();
     // Every #deface pixel now rasterizes differently, and the mode is not part of the overlay
     // raster cache key, so drop the cached rasters and the signatures that would skip the redraw.
-    this._overlayRasterCache?.clear();
-    this._overlayRasterCacheBySortID?.clear();
+    this.dropOverlayRasters();
     this._overlayRenderSignatures?.clear?.();
   }
 

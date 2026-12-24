@@ -13,7 +13,7 @@ export const getSampleDataBytes = (sampleData) => Math.max(0, Number(sampleData?
 
 // ── main thread ──────────────────────────────────────────────────────────────────────────────
 
-// Samples objects are replaced, never edited in place, when a chunk changes (re-extraction,
+// Samples objects (and stored chunk bytes, which are sent as they are) are replaced, never edited in place, when a chunk changes (re-extraction,
 // position edit, sync), so object identity is a safe cache key. WeakMap: no retention.
 const residentSampleIds = new WeakMap();
 let nextResidentSampleId = 1;
@@ -65,6 +65,40 @@ export class SampleResidencyHints {
   }
 }
 
+/** Byte-capped LRU over the decoded samples templates cache next to their stored (compact) chunks.
+ * Decoded they take ~9 bytes a pixel against ~1 stored: without a cap, every area ever viewed stayed
+ * decoded until the tab ran out of memory. Only samples that can be decoded again belong here.
+ */
+export class DecodedSampleBudget {
+  constructor(maxBytes) {
+    this.maxBytes = Math.max(0, Number(maxBytes) || 0);
+    this.entries = new Map(); // sampleData -> { owner, tileKey, bytes }, oldest first
+    this.bytes = 0;
+  }
+
+  /** Records a use of owner[tileKey] === sampleData, dropping the least recently used ones over the cap.
+   * @param {Record<string, object>} owner - the template's chunkedSamples
+   */
+  touch(owner, tileKey, sampleData) {
+    const known = this.entries.get(sampleData);
+    if (known) {
+      this.entries.delete(sampleData);
+      this.bytes -= known.bytes;
+    }
+    const bytes = getSampleDataBytes(sampleData);
+    // Weak: a deleted template's samples must not be kept alive from here.
+    this.entries.set(sampleData, { owner: new WeakRef(owner), tileKey, bytes });
+    this.bytes += bytes;
+    for (const [oldData, entry] of this.entries) {
+      if (this.bytes <= this.maxBytes || oldData === sampleData) break;
+      this.entries.delete(oldData);
+      this.bytes -= entry.bytes;
+      const oldOwner = entry.owner.deref();
+      if (oldOwner?.[entry.tileKey] === oldData) delete oldOwner[entry.tileKey];
+    }
+  }
+}
+
 // ── worker ───────────────────────────────────────────────────────────────────────────────────
 
 /** Byte-capped LRU of decoded samples, keyed by resident sample id. */
@@ -72,6 +106,7 @@ export class WorkerSampleCache {
   constructor(maxBytes) {
     this.maxBytes = Math.max(0, Number(maxBytes) || 0);
     this.entries = new Map(); // sampleId -> sampleData, in LRU order (oldest first)
+    this.dropped = []; // evicted, but possibly in use until the current scan ends
     this.bytes = 0;
   }
 
@@ -96,6 +131,7 @@ export class WorkerSampleCache {
     const size = getSampleDataBytes(sampleData);
     if (size > this.maxBytes) {
       evicted.push(sampleId);
+      this.dropped.push(sampleData);
       return evicted;
     }
     this.entries.set(sampleId, sampleData);
@@ -106,7 +142,13 @@ export class WorkerSampleCache {
       this.entries.delete(oldId);
       this.bytes -= getSampleDataBytes(oldData);
       evicted.push(oldId);
+      this.dropped.push(oldData);
     }
     return evicted;
+  }
+
+  /** Takes the samples evicted since the last call, for the caller to free. */
+  takeDropped() {
+    return this.dropped.splice(0);
   }
 }

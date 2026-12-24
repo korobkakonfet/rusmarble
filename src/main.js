@@ -77,6 +77,7 @@ import { layoutLanguageOptions, normalizeLayoutLanguage, translateLayout, getLay
 import { encodeChunkSampleBytes, TEMPLATE_DEFACE_RGB } from './templateChunkUtils.js';
 import { installPendingPaintCheck } from './pendingPaintCheck.js';
 import { consoleLog, consoleWarn, consoleError, isDebugLoggingEnabled, consoleHelpersEnabled, selectAllCoordinateInputs, rgbToMeta, colorpalette, getOverlayCoords, sortByOptions, getCurrentColor, cleanUpCanvas, calculateTopLeftAndSize, testCanvasSize, downloadTile, createBitmapPreservingPixels, initMobileLayout, isMobileLayout, makePanelDraggable, registerFloatingPanel, findPaintPanelHeading, insertIntoPaintPanelToolbar, applyWidePalette, setPageFlag, getPageFlag } from './utils.js';
+import { readPngSize } from './pngRows.js';
 import { getCenterGeoCoords, getPixelPerWplacePixel, isMapMoving, getMapBounds, forceRefreshTiles, removeLayer, themeList, setTheme, isMapTilerLoaded, teleportToTileCoords, teleportToGeoCoords, coordsTileCoordsToGeoCoords, coordsGeoCoordsToTileCoords, doAfterMapFound, panMap, setZoom, getZoom, getCurrentTileSize, getMountedTemplateCanvasSourceIDs, setForcedTileRefreshSuppressed, applyArchiveBgLayerToMap, getArchiveBgDiag, loadArchiveTile, setTemplateSortIDLayersOpacity, registerBmCanvasRestoreOnStyleChange, projectGeoToScreen, unprojectScreenToGeo, getMapCanvasElement, findMapHandleButton, syncSiteSkin, jumpCameraTo} from './utilsMaptiler.js';
 import { buildFontFaceCss, BUNDLED_FONTS } from './fonts.js';
 import { uiIcon } from './uiIcons.js';
@@ -397,10 +398,15 @@ const detectTemplateImageOtherColors = async (sourceFile) => {
     };
   }
 
-  const bitmap = await createBitmapPreservingPixels(sourceFile);
-  const pixelCount = Math.max(0, (bitmap.width || 0) * (bitmap.height || 0));
+  // A PNG tells its size without being decoded, which for a large one takes a lot of memory.
+  const pngSize = await readPngSize(sourceFile);
+  const bitmap = pngSize && pngSize.width * pngSize.height > TEMPLATE_PRE_SCAN_MAX_PIXELS
+    ? null
+    : await createBitmapPreservingPixels(sourceFile);
+  const { width, height } = bitmap ?? pngSize;
+  const pixelCount = width * height;
   if (pixelCount > TEMPLATE_PRE_SCAN_MAX_PIXELS) {
-    bitmap.close?.();
+    bitmap?.close();
     return {
       otherPixelCount: 0,
       otherColorCount: 0,
@@ -408,20 +414,19 @@ const detectTemplateImageOtherColors = async (sourceFile) => {
       pixelCount,
     };
   }
-  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const canvas = new OffscreenCanvas(width, height);
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) {
     bitmap.close?.();
     throw new Error('Could not initialize canvas context for palette scan.');
   }
   context.imageSmoothingEnabled = false;
-  context.clearRect(0, 0, bitmap.width, bitmap.height);
+  context.clearRect(0, 0, width, height);
   context.drawImage(bitmap, 0, 0);
   bitmap.close?.();
 
-  const pixelData = new Uint8ClampedArray(
-    context.getImageData(0, 0, bitmap.width, bitmap.height).data
-  );
+  // Not bitmap.width: that is 0 once closed.
+  const pixelData = context.getImageData(0, 0, width, height).data;
   canvas.width = 0;
   canvas.height = 0;
   const workerResult = await templateWorkerManager.runTask('countNonPalettePixels', {

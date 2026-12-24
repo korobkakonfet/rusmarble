@@ -12,6 +12,8 @@ import {
   TEMPLATE_CHUNK_SAMPLE_FLAG_DEFACE,
   isDefaceRgb,
   snapRgbToNearestPalette,
+  releaseBuffers,
+  releaseSampleData,
 } from './templateChunkUtils.js';
 import {
   filterBitmapPixelsWithWasm,
@@ -21,9 +23,11 @@ import { convertImageDataToWplacePalette, templatePalettePackedSet } from './tem
 import { uint8ToBase64, compressTemplateBufferPayload, createBitmapPreservingPixels } from './utils.js';
 import { decodeArchiveTileHere } from './archiveTileCodec.js';
 import { WorkerSampleCache } from './templateSampleResidency.js';
+import { PngRowReader } from './pngRows.js';
 
 // Decoded chunk samples kept between tile scans; see templateSampleResidency.js.
-const WORKER_SAMPLE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+// Per worker: room for one full 1000x1000 tile and a few smaller chunks.
+const WORKER_SAMPLE_CACHE_MAX_BYTES = 12 * 1024 * 1024;
 const residentSamples = new WorkerSampleCache(WORKER_SAMPLE_CACHE_MAX_BYTES);
 
 const cloneDisplayedColorSet = (displayedColors) => (
@@ -163,7 +167,35 @@ const decodeTilePixelsInWorker = async (tileBytes, tileSize) => {
   return pixels;
 };
 
+/** The PNG being read by readPngRows; only in a worker made for it (startPrivateWorker). */
+let pngReader = null;
+
 const handlers = {
+  async openPng({ file }) {
+    pngReader = new PngRowReader(new Uint8Array(await file.arrayBuffer()));
+    return { width: pngReader.width, height: pngReader.height };
+  },
+
+  /** The next rows as RGBA, in `buffer` when it is given and large enough. */
+  async readPngRows({ count, buffer }) {
+    const { width } = pngReader;
+    const length = width * count * 4;
+    const pixelData = buffer?.byteLength >= length
+      ? new Uint8ClampedArray(buffer, 0, length)
+      : new Uint8ClampedArray(length);
+    if (await pngReader.readRows(pixelData, count)) {
+      // A canvas rounds the colours of partly transparent pixels; do the same, so a template built
+      // this way is no different from one built from a bitmap.
+      const canvas = new OffscreenCanvas(width, count);
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      context.putImageData(new ImageData(pixelData, width, count), 0, 0);
+      pixelData.set(context.getImageData(0, 0, width, count).data);
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    return { pixelData };
+  },
+
   /** One tile of the canvas archive, see archiveTileCodec.js. */
   decodeArchiveTile({ version, container, wasmBytes }) {
     return { archivePng: decodeArchiveTileHere(version, container, wasmBytes) };
@@ -253,6 +285,10 @@ const handlers = {
         errorMaps.push({ tileKey: entry.tileKey, sortID: entry.sortID, errorWidth, errorHeight, errorData });
       }
     }
+
+    releaseBuffers(tilePixels, payload.tileBytes, ...entries.map((entry) => entry.sampleData));
+    if (payload.cacheSamples !== true) entrySamples.forEach(releaseSampleData);
+    residentSamples.takeDropped().forEach(releaseSampleData);
 
     return { paintedCount, wrongCount, requiredCount, paletteStats, templateStats, errorMaps, evictedSampleIds };
   },
@@ -364,6 +400,8 @@ const handlers = {
       });
       return { unitKey: rect.unitKey, resultWidth, resultHeight, pixels };
     });
+    releaseSampleData(sampleData);
+    releaseBuffers(payload.sampleData);
     return { results };
   },
 
@@ -545,11 +583,14 @@ const handlers = {
           resultEntry.renderedPixels = renderedPixels;
         }
       }
+      releaseSampleData(sampleData);
       chunkResults.push(resultEntry);
     }
 
     return {
       chunkResults,
+      // Back to the main thread for the next batch; see spareBuffers in Template.js.
+      sourceBuffer: sourceData.buffer,
       paletteStats: finalizePaletteStatsAccumulator(paletteStatsAccumulator),
     };
   },
@@ -559,10 +600,11 @@ const handlers = {
     const height = payload.height | 0;
     const pixelData = toUint8Clamped(payload.pixelData);
     const imageData = { data: pixelData, width, height };
-    const result = convertImageDataToWplacePalette(imageData, payload.options || {});
+    const result = convertImageDataToWplacePalette(imageData, payload.options || {}, payload.ditherState ?? null);
     return {
       pixelData: result.imageData.data,
       stats: result.stats,
+      ditherState: result.ditherState,
     };
   },
 
@@ -900,6 +942,9 @@ self.onmessage = async (event) => {
       result.results.forEach((entry) => {
         if (entry?.pixels instanceof Uint8ClampedArray) transferList.push(entry.pixels.buffer);
       });
+    }
+    if (result?.sourceBuffer instanceof ArrayBuffer) {
+      transferList.push(result.sourceBuffer);
     }
     if (result?.bitmap instanceof ImageBitmap) {
       transferList.push(result.bitmap);

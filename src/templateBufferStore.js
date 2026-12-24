@@ -22,6 +22,7 @@
  */
 
 import { templateWorkerManager } from './templateWorkerManager.js';
+import { readChunkSourceHash } from './templateChunkUtils.js';
 
 const DB_NAME = 'RusMarbleTemplates';
 const DB_VERSION = 1;
@@ -142,8 +143,12 @@ function runTransaction(mode, work) {
 
 // Compact chunks are mostly runs of the same few byte values, so deflate takes them down ~5x.
 // Keyed by the chunk's own array: an update that keeps most of a template's chunks stores those
-// again without compressing them again.
+// again without compressing them again. Only chunks with a source hash can be kept that way; for
+// the rest the compressed copy would just take memory.
 const deflatedByChunk = new WeakMap();
+const rememberDeflated = (bytes, deflated) => {
+  if (readChunkSourceHash(bytes)) deflatedByChunk.set(bytes, deflated);
+};
 const canDeflate = () => typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined';
 const pipeBytes = async (bytes, transform) => (
   new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(transform)).arrayBuffer())
@@ -172,13 +177,13 @@ async function deflateChunk(bytes) {
   const known = deflatedByChunk.get(bytes);
   if (known) return known;
   const deflated = await deflateInWorker(bytes) ?? await pipeBytes(bytes, new CompressionStream('deflate-raw'));
-  deflatedByChunk.set(bytes, deflated);
+  rememberDeflated(bytes, deflated);
   return deflated;
 }
 
 async function inflateChunk(deflated) {
   const bytes = await pipeBytes(deflated, new DecompressionStream('deflate-raw'));
-  deflatedByChunk.set(bytes, deflated);
+  rememberDeflated(bytes, deflated);
   return bytes;
 }
 
