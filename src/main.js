@@ -5984,6 +5984,7 @@ readBootStorageValue('bmTemplates', '{}').then(async storageTemplatesValue => {
     overlayBuildInFlight = true;
     try {
       await buildOverlayMain();
+      apiManager.renderUserData(); // The new fields start out empty
       overlayMain.handleDrag('#bm-overlay', '#bm-bar-drag');
       initOverlayResize();
       applyWplaceThemeState();

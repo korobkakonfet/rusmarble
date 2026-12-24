@@ -9,6 +9,24 @@ import { consoleError, escapeHTML, numberToEncoded, serverTPtoDisplayTP, cleanUp
 import { coordsTileCoordsToGeoCoords, overrideRandom, getZoom } from "./utilsMaptiler.js";
 import { createParticleCanvas } from "./particleCanvas.js";
 
+/** How long the site gets to deliver its own /me answer before we ask ourselves. */
+const ME_FIRST_REQUEST_DELAY_MS = 3000;
+/** Our own /me request is retried this often at first, then at doubling intervals. */
+const ME_RETRY_MIN_MS = 10000;
+const ME_RETRY_MAX_MS = 5 * 60 * 1000;
+
+/** Only the account itself: /leaderboard/alliance/<period>/me ends in "me" as well. */
+const isMeEndpoint = (endpoint) => {
+  try {
+    return new URL(String(endpoint), 'https://backend.wplace.live').pathname === '/me';
+  } catch (_) {
+    return false;
+  }
+};
+
+/** Whether a /me answer is an account rather than an error or an empty body. */
+const isUserData = (dataJSON) => !!dataJSON?.['charges'] && dataJSON['id'] !== undefined;
+
 const EASTER_EGG_WAVE_FIRST_DELAY_MS = 2000;
 const EASTER_EGG_WAVE_PAUSE_BEFORE_LOOP_MS = 3000;
 const EASTER_EGG_WAVE_STEP_DURATION_MS = 1800;
@@ -145,9 +163,15 @@ export default class ApiManager {
     this.lastMeUpdated = null;
     this.chargeInterval = null;
     this.tileCache = {};
-    this.lastFetchedTime = null;
+    this.userDataOverlay = null; // Set once the overlay exists and account data can be shown
+    this.earlyMeAnswer = null; // The site's /me answer, if it came before that
+    this.meUnauthorized = false; // The server said nobody is logged in
+    this.meRequestInFlight = false;
+    this.nextMeRequestTime = 0;
+    this.meRetryDelay = ME_RETRY_MIN_MS;
     this.onCoordsUpdated = null;
     this.displayCoordsRetryTimeout = null;
+    this.#listenForUserData();
   }
 
   getCurrentCharges() {
@@ -261,31 +285,57 @@ export default class ApiManager {
     };
   }
 
+  /** Fallback for when the site's own /me answer never reached us. Doesn't look at the page to
+   * tell whether the user is logged in: the server says so (401), and then we stop asking until
+   * the site itself gets an account again.
+   */
   #askServerForMe() {
-    const allianceOrRankingButton = document.querySelector(".flex>.btn.btn-square.relative.shadow-md");
-    const logoutButton = document.querySelector(".relative>.dropdown>.dropdown-content>section>button.btn");
-    if (allianceOrRankingButton !== null && logoutButton !== null) {
-      // logged in and not in painting mode
-      // knock at the @me endpoint (only once per 10 seconds)
-      const currentTime = Date.now();
-      if (this.lastFetchedTime === null || currentTime - this.lastFetchedTime > 10000) { // 10 seconds
-        // fetch here is not intercepted (or can be if it is run as a bookmarklet)
-        fetch("https://backend.wplace.live/me", {
-          "credentials": "include",
-        }).then((response) => {
-          return response.json();
-        }).then((dataJSON) => {
-          // If the game can not retrieve the userdata...
-          if (dataJSON['status'] && dataJSON['status']?.toString()[0] != '2') {
-            // The server is probably down (NOT a 2xx status)
-            return;
-          }
-          consoleLog("Fetched user data", dataJSON);
-          this.#applyUserData(dataJSON, Date.now());
-        }).catch(() => {});
-        this.lastFetchedTime = currentTime;
+    const currentTime = Date.now();
+    if (this.meUnauthorized || this.meRequestInFlight || currentTime < this.nextMeRequestTime) return;
+    this.meRequestInFlight = true;
+    // fetch here is not intercepted (or can be if it is run as a bookmarklet)
+    fetch("https://backend.wplace.live/me", {
+      "credentials": "include",
+    }).then((response) => {
+      if (response.status === 401) this.meUnauthorized = true;
+      return response.ok ? response.json() : null;
+    }).then((dataJSON) => {
+      // The site's own answer may have arrived meanwhile, and it is newer
+      if (this.lastMe !== null || !isUserData(dataJSON)) return;
+      consoleLog("Fetched user data", dataJSON);
+      this.#applyUserData(dataJSON, Date.now());
+    }).catch(() => {}).finally(() => {
+      this.meRequestInFlight = false;
+      this.nextMeRequestTime = Date.now() + this.meRetryDelay;
+      this.meRetryDelay = Math.min(this.meRetryDelay * 2, ME_RETRY_MAX_MS);
+    });
+  }
+
+  /** Takes the site's own /me answer. Listens from construction: the site asks for the account
+   * once, often long before the overlay is built, and that answer is not repeated.
+   */
+  #listenForUserData() {
+    window.addEventListener('message', (event) => {
+      const data = event.data;
+      if (data?.['source'] !== 'blue-marble' || !data['jsonData'] || !isMeEndpoint(data['endpoint'])) return;
+      const answer = { dataJSON: data['jsonData'], time: Date.now() };
+      if (this.userDataOverlay) this.#handleUserDataAnswer(answer);
+      else this.earlyMeAnswer = answer; // Applied by spontaneousResponseListener
+    });
+  }
+
+  #handleUserDataAnswer({ dataJSON, time }) {
+    // If the game can not retrieve the userdata...
+    if (dataJSON['status'] && dataJSON['status']?.toString()[0] != '2') {
+      // The server is probably down (NOT a 2xx status)
+      if (Number(dataJSON['status']) === 401) this.meUnauthorized = true;
+      if (!(dataJSON['fallback'] ?? false)) {
+        this.userDataOverlay.handleDisplayError(`You are not logged in!\nCould not fetch userdata.`);
       }
+      return; // Kills itself before attempting to display null userdata
     }
+    if (!isUserData(dataJSON)) return;
+    this.#applyUserData(dataJSON, time);
   }
 
   #resolveNextLevelPixels(dataJSON) {
@@ -328,7 +378,6 @@ export default class ApiManager {
 
   #applyUserData(dataJSON, fetchTime) {
     if (dataJSON === null) return;
-    const nextLevelPixels = this.#resolveNextLevelPixels(dataJSON);
 
     consoleLog(dataJSON['id']);
     if (!!dataJSON['id'] || dataJSON['id'] === 0) {
@@ -343,8 +392,19 @@ export default class ApiManager {
     // dataJSON["timeoutUntil"] = "2026-01-01T00:00:00Z";
     this.lastMe = dataJSON;
     this.lastMeUpdated = fetchTime;
+    this.meUnauthorized = false;
 
     this.templateManager.updateExtraColorsBitmap(dataJSON['extraColorsBitmap'] ?? 0);
+    this.renderUserData();
+  }
+
+  /** Writes the last known account data into the overlay. Also called after the overlay is
+   * rebuilt, since its fields start out empty.
+   */
+  renderUserData() {
+    const dataJSON = this.lastMe;
+    if (dataJSON === null) return;
+    const nextLevelPixels = this.#resolveNextLevelPixels(dataJSON);
     // Check if all colors are unlocked, and if so, remove the option to hide locked colors
     const unlockedColorsElement = document.getElementById('bm-checkbox-colors-unlocked')?.parentElement;
     if (unlockedColorsElement) {
@@ -1876,6 +1936,12 @@ export default class ApiManager {
   */
   spontaneousResponseListener(overlay) {
 
+    this.userDataOverlay = overlay;
+    if (this.earlyMeAnswer) {
+      this.#handleUserDataAnswer(this.earlyMeAnswer);
+      this.earlyMeAnswer = null;
+    }
+    this.nextMeRequestTime = Date.now() + ME_FIRST_REQUEST_DELAY_MS;
     this.#setUpTimeout();
     this.#observePixelInfoCards();
 
@@ -1901,21 +1967,6 @@ export default class ApiManager {
       // Each case is something that Rus Marble can use from the fetch.
       // For instance, if the fetch was for "me", we can update the overlay stats
       switch (endpointText) {
-
-        case 'me': // Request to retrieve user data
-
-          // If the game can not retrieve the userdata...
-          if (dataJSON['status'] && dataJSON['status']?.toString()[0] != '2') {
-            // The server is probably down (NOT a 2xx status)
-            
-            if (!(dataJSON['fallback'] ?? false)) {
-              overlay.handleDisplayError(`You are not logged in!\nCould not fetch userdata.`);
-            }
-            return; // Kills itself before attempting to display null userdata
-          }
-
-          this.#applyUserData(dataJSON, Date.now());
-          break;
 
         case 'pixel': // Request to retrieve pixel data (or when submitting a pixel)
           const coordsTile = data['endpoint'].split('?')[0].split('/').filter(s => s && !isNaN(Number(s))).map(s => Number(s)); // Retrieves the tile coords as [x, y]
