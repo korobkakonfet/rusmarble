@@ -54,9 +54,6 @@ const PALETTE_INDEX_OTHER = (() => {
   }
   return index;
 })();
-// Some browsers can slightly shift decoded tile RGB values (color management / canvas path differences).
-// Keep a tolerant per-channel delta so painted pixels are still recognized reliably.
-const LIVE_COLOR_MATCH_DELTA = 8;
 const getPaletteIndexForPackedRgb = (packedColor) => (
   paletteIndexByPackedRgb.get(packedColor) ?? PALETTE_INDEX_OTHER
 );
@@ -117,6 +114,20 @@ const paintablePaletteColors = [...paintablePackedRgbSet].map((packed) => ({
   g: (packed >> 8) & 255,
   b: packed & 255,
 }));
+// Some browsers can slightly shift decoded tile RGB values (color management / canvas path differences).
+// Keep a tolerant per-channel delta so painted pixels are still recognized reliably, but always below
+// the gap between the two closest palette colours: Stone (148,140,107) and Tan (156,132,107) are 8
+// apart, so a delta of 8 counted one as the other and a wrong pixel showed as done.
+const LIVE_COLOR_MATCH_DELTA = (() => {
+  let delta = 8;
+  paintablePaletteColors.forEach((a, index) => {
+    for (const b of paintablePaletteColors.slice(index + 1)) {
+      const gap = Math.max(Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b));
+      if (gap > 0) delta = Math.min(delta, gap - 1);
+    }
+  });
+  return delta;
+})();
 // Flat typed arrays for WASM palette lookup (built once, re-used each call)
 const wasmPalettePackedColors = Uint32Array.from(paintablePaletteColors, (c) => c.packed);
 const wasmPaletteRgb = (() => {

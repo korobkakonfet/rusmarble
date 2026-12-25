@@ -226,6 +226,28 @@ function updateOverlayPaletteShift(paletteAnchor, diagnostics = null) {
     && overlayRect.top < panelRect.bottom && overlayRect.bottom > panelRect.top;
   if (!overlaps) { clear(); report('no-overlap', { overlayRect, panelRect }); return; }
 
+  // On desktop the overlay hangs from its top edge. Setting `bottom` as well would stretch anything
+  // with an automatic height (the minimized tile became a screen-high strip), so only cap how far
+  // it reaches down. The tile, or an overlay dragged down beside the panel, has nothing to give up.
+  if (!isMobileLayout()) {
+    const heightAbovePanel = panelRect.top - OVERLAY_PALETTE_SHIFT_GAP - overlayRect.top;
+    if (overlay.classList.contains('bm-overlay-minimized') || heightAbovePanel < OVERLAY_MIN_HEIGHT) {
+      clear();
+      report('no-room', { overlayRect, panelRect });
+      return;
+    }
+    if (overlay.dataset.bmShiftPrevBottom === undefined) {
+      overlay.dataset.bmShiftPrevBottom = overlay.style.bottom ?? '';
+      overlay.dataset.bmShiftPrevMaxHeight = overlay.style.maxHeight ?? '';
+    }
+    // A shift made in the mobile layout may still be in place after a window resize.
+    overlay.style.removeProperty('bottom');
+    overlay.style.bottom = overlay.dataset.bmShiftPrevBottom;
+    overlay.style.setProperty('max-height', `${heightAbovePanel}px`, 'important');
+    report('capped', { availableHeight: heightAbovePanel, overlayRect, panelRect });
+    return;
+  }
+
   // The panel is full-width, so only moving up can clear it. Clamp the lift to the room actually
   // available rather than giving up when the full clearance does not fit.
   // Anchor from the bottom rather than setting `top`. The expanded sheet is laid out as
@@ -6521,6 +6543,8 @@ function observeBlack() {
   // A resize changes whether the overlay still overlaps the panel, so re-measure.
   observeBlackResizeHandler = queueObserveBlackSync;
   window.addEventListener('resize', observeBlackResizeHandler);
+  // So does minimizing or restoring the overlay: the shift was measured for its other size.
+  document.addEventListener('bm-overlay-minimized-changed', observeBlackResizeHandler);
 
   queueObserveBlackSync();
   observeBlackObserver = observer;
@@ -6535,6 +6559,7 @@ function stopObserveBlack() {
   observeBlackObserver = null;
   if (observeBlackResizeHandler) {
     window.removeEventListener('resize', observeBlackResizeHandler);
+    document.removeEventListener('bm-overlay-minimized-changed', observeBlackResizeHandler);
     observeBlackResizeHandler = null;
   }
   try { palettePanelResizeObserver?.disconnect(); } catch (_) {}
@@ -11366,19 +11391,17 @@ async function buildOverlayMain() {
 
       const toggle = document.createElement('input');
       toggle.type = 'checkbox';
-      // Off only for being off-screen: ticked in intent, shown as a dash. Clicking the dash turns
-      // the template on for good (keepOn); clicking again unticks it, which the viewport won't undo.
+      // Off only for being off-screen: ticked in intent, shown as a dash. Clicking the dash unticks
+      // it, which the viewport won't undo; clicking again turns the template on for good (keepOn).
       toggle.checked = templateManager.isTemplateUserEnabled(template);
       toggle.indeterminate = template.autoDisabled === true;
       // Hovering the checkbox is a strong hint the user is about to enable it. Start extracting
       // samples for the visible tiles now so the render has less to do once the click lands.
       toggle.addEventListener('pointerenter', () => {
-        if (template.enabled) return;
+        if (templateManager.isTemplateUserEnabled(template)) return;
         try { templateManager.prewarmTemplateVisibleTiles(template); } catch (_) {}
       });
       toggle.addEventListener('change', async () => {
-        // The browser reports a click on the dash as an untick, but the user is turning it on.
-        if (template.autoDisabled === true) toggle.checked = true;
         template.enabled = toggle.checked;
         template.autoDisabled = false;
         // A manual choice: unticked stays off even when in view, and one ticked while off-screen
